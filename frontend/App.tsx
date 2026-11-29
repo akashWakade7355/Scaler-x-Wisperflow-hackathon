@@ -11,6 +11,7 @@ import {
   Alert,
   StatusBar,
   Platform,
+  Modal,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import {
@@ -22,7 +23,7 @@ import {
   PlusJakartaSans_800ExtraBold,
 } from '@expo-google-fonts/plus-jakarta-sans';
 
-// Backend API URL (Jab dost ka backend live ho toh yahan ngrok/server URL daal dena)
+// Backend API URL (Jab Akash ka backend live ho toh yahan ngrok/server URL daal dena)
 const API_BASE_URL = 'http://localhost:8000';
 
 interface Customer {
@@ -58,6 +59,13 @@ export default function App() {
   const [parsedPreview, setParsedPreview] = useState<ParsedEntry | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const inputRef = useRef<TextInput>(null);
+
+  // Add Customer Modal States
+  const [isAddModalVisible, setIsAddModalVisible] = useState(false);
+  const [newCustName, setNewCustName] = useState('');
+  const [newCustTag, setNewCustTag] = useState('');
+  const [newCustPhone, setNewCustPhone] = useState('');
+  const [newCustBalance, setNewCustBalance] = useState('');
 
   const [customers, setCustomers] = useState<Customer[]>([
     {
@@ -100,7 +108,41 @@ export default function App() {
       c.tag.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
-  // Clean Item Extractor (Transcript se extra filler words hatane ke liye)
+  // Naya Customer Add Karne Ka Function
+  const handleAddCustomer = () => {
+    if (!newCustName.trim()) {
+      Alert.alert('Naam Zaroori Hai', 'Kripya customer ka naam likhein.');
+      return;
+    }
+
+    const formattedPhone = newCustPhone.trim()
+      ? newCustPhone.trim().startsWith('91')
+        ? newCustPhone.trim()
+        : `91${newCustPhone.trim().replace(/\D/g, '')}`
+      : '919876543210';
+
+    const openingAmt = parseInt(newCustBalance.replace(/\D/g, ''), 10) || 0;
+
+    const newCustomer: Customer = {
+      id: Date.now().toString(),
+      name: newCustName.trim(),
+      tag: newCustTag.trim() || 'Regular Customer',
+      phone: formattedPhone,
+      balance: openingAmt,
+      lastItem: openingAmt > 0 ? `Opening Udhaar ₹${openingAmt}` : 'Naya Khata Banaya Gaya',
+      updatedAt: 'Abhi',
+    };
+
+    setCustomers((prev) => [newCustomer, ...prev]);
+    setNewCustName('');
+    setNewCustTag('');
+    setNewCustPhone('');
+    setNewCustBalance('');
+    setIsAddModalVisible(false);
+    Alert.alert('Customer Added ✓', `${newCustomer.name} ka khata ban gaya hai.`);
+  };
+
+  // Clean Item Extractor
   const cleanTranscript = (raw: string) => {
     return raw
       .replace(/arey chotu.*?(haan|$)/gi, '')
@@ -114,25 +156,19 @@ export default function App() {
     setIsProcessing(true);
 
     try {
-      // TODO: Dost ka backend connect karne ke liye uncomment karein:
-      // const res = await fetch(`${API_BASE_URL}/api/parse-voice`, {
-      //   method: 'POST',
-      //   headers: { 'Content-Type': 'application/json' },
-      //   body: JSON.stringify({ text: rawText }),
-      // });
-      // const data = await res.json();
-      // setParsedPreview(data);
-
       const lower = rawText.toLowerCase();
       const amountMatch = rawText.match(/\d+/);
       const amount = amountMatch ? parseInt(amountMatch[0], 10) : 250;
       const isJama =
         lower.includes('jama') || lower.includes('de diye') || lower.includes('chukta');
 
-      let customer = 'Raju Bhai';
-      if (lower.includes('sharma')) customer = 'Sharma Ji';
-      else if (lower.includes('anita')) customer = 'Anita Devi';
-      else {
+      // Existing customers list mein se match check karo
+      const matchedCustomer = customers.find((c) =>
+        lower.includes(c.name.split(' ')[0].toLowerCase())
+      );
+
+      let customer = matchedCustomer ? matchedCustomer.name : 'Raju Bhai';
+      if (!matchedCustomer) {
         const firstWord = rawText.trim().split(' ')[0]?.replace(/[^a-zA-Z]/g, '');
         if (firstWord && firstWord.length > 2) {
           customer = firstWord.charAt(0).toUpperCase() + firstWord.slice(1) + ' Ji';
@@ -196,7 +232,6 @@ export default function App() {
     });
 
     setParsedPreview(null);
-    setVoiceText('');
     Alert.alert('Saved ✓', `${parsedPreview.customer} ka khata update ho gaya.`);
   };
 
@@ -266,7 +301,6 @@ export default function App() {
               Box par tap karein aur Wispr Flow mic se Hinglish mein bolein:
             </Text>
 
-            {/* Clean Voice Dictation Card */}
             <View style={styles.voiceCard}>
               <TextInput
                 ref={inputRef}
@@ -410,7 +444,17 @@ export default function App() {
 
         {(activeTab === 'customers' || activeTab === 'dashboard') && (
           <View>
-            <Text style={styles.sectionTitle}>Customer Khata ({filteredCustomers.length})</Text>
+            {/* Header Row with Add Customer Button */}
+            <View style={styles.customerSectionTop}>
+              <Text style={styles.sectionTitle}>Customer Khata ({filteredCustomers.length})</Text>
+              <TouchableOpacity
+                style={styles.addCustBtn}
+                onPress={() => setIsAddModalVisible(true)}
+              >
+                <Ionicons name="person-add" size={15} color="#FFF" />
+                <Text style={styles.addCustBtnText}>+ Add Customer</Text>
+              </TouchableOpacity>
+            </View>
 
             {/* Search Bar */}
             <View style={styles.searchBox}>
@@ -471,6 +515,77 @@ export default function App() {
           </View>
         )}
       </ScrollView>
+
+      {/* Add Customer Modal */}
+      <Modal
+        visible={isAddModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setIsAddModalVisible(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Naya Customer Jodein</Text>
+              <TouchableOpacity onPress={() => setIsAddModalVisible(false)}>
+                <Ionicons name="close" size={24} color="#64748B" />
+              </TouchableOpacity>
+            </View>
+
+            <Text style={styles.inputLabel}>Customer Ka Naam *</Text>
+            <TextInput
+              style={styles.modalInput}
+              placeholder="Jaise: Verma Ji"
+              placeholderTextColor="#94A3B8"
+              value={newCustName}
+              onChangeText={setNewCustName}
+            />
+
+            <Text style={styles.inputLabel}>Pehchan / Area Tag (Duplicate naam se bachne ke liye)</Text>
+            <TextInput
+              style={styles.modalInput}
+              placeholder="Jaise: Mandir Wali Gali / Dudh Wala"
+              placeholderTextColor="#94A3B8"
+              value={newCustTag}
+              onChangeText={setNewCustTag}
+            />
+
+            <Text style={styles.inputLabel}>WhatsApp Mobile Number</Text>
+            <TextInput
+              style={styles.modalInput}
+              placeholder="10-digit mobile number (e.g. 9876543210)"
+              placeholderTextColor="#94A3B8"
+              keyboardType="phone-pad"
+              maxLength={10}
+              value={newCustPhone}
+              onChangeText={setNewCustPhone}
+            />
+
+            <Text style={styles.inputLabel}>Purana Baki Udhaar (Optional ₹)</Text>
+            <TextInput
+              style={styles.modalInput}
+              placeholder="0"
+              placeholderTextColor="#94A3B8"
+              keyboardType="numeric"
+              value={newCustBalance}
+              onChangeText={setNewCustBalance}
+            />
+
+            <View style={styles.modalActions}>
+              <TouchableOpacity
+                style={styles.modalCancelBtn}
+                onPress={() => setIsAddModalVisible(false)}
+              >
+                <Text style={styles.modalCancelText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.modalSaveBtn} onPress={handleAddCustomer}>
+                <Ionicons name="checkmark" size={18} color="#FFF" />
+                <Text style={styles.modalSaveText}>Save Customer</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       {/* Modern Bottom Tab Bar */}
       <View style={styles.tabBar}>
@@ -741,6 +856,23 @@ const styles = StyleSheet.create({
   },
   confirmBtnText: { color: '#FFFFFF', fontFamily: 'JakartaBold', fontSize: 14 },
 
+  customerSectionTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 4,
+  },
+  addCustBtn: {
+    backgroundColor: '#2563EB',
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    gap: 5,
+  },
+  addCustBtnText: { color: '#FFFFFF', fontFamily: 'JakartaBold', fontSize: 12 },
+
   searchBox: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -794,6 +926,64 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   waButtonText: { color: '#15803D', fontFamily: 'JakartaBold', fontSize: 13 },
+
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.6)',
+    justifyContent: 'flex-end',
+  },
+  modalCard: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: 20,
+    paddingBottom: Platform.OS === 'ios' ? 32 : 22,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 14,
+  },
+  modalTitle: { fontSize: 18, fontFamily: 'JakartaBold', color: '#0F172A' },
+  inputLabel: {
+    fontSize: 12,
+    fontFamily: 'JakartaSemiBold',
+    color: '#475569',
+    marginTop: 10,
+    marginBottom: 5,
+  },
+  modalInput: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    fontSize: 14,
+    fontFamily: 'JakartaMedium',
+    color: '#0F172A',
+  },
+  modalActions: { flexDirection: 'row', gap: 10, marginTop: 18 },
+  modalCancelBtn: {
+    flex: 1,
+    paddingVertical: 13,
+    borderRadius: 12,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+  },
+  modalCancelText: { color: '#475569', fontFamily: 'JakartaBold', fontSize: 14 },
+  modalSaveBtn: {
+    flex: 2,
+    paddingVertical: 13,
+    borderRadius: 12,
+    backgroundColor: '#2563EB',
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 6,
+  },
+  modalSaveText: { color: '#FFFFFF', fontFamily: 'JakartaBold', fontSize: 14 },
 
   tabBar: {
     flexDirection: 'row',
