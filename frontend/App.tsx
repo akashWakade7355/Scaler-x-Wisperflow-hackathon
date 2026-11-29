@@ -59,6 +59,8 @@ interface PendingVoiceState {
   parsed: VoiceParseResult;
   selectedCustomer: { id: number; name: string } | null;
   idempotencyKey: string;
+  createdCustomerForRetry?: CustomerRecord | null;
+  partialFailureMessage?: string | null;
 }
 
 type DashboardFilter = 'RECENT' | 'ALL' | 'UDHAAR' | 'JAMA';
@@ -559,7 +561,7 @@ export default function App() {
     }
   };
 
-  // POST /api/customers only after shopkeeper confirms CREATE_CUSTOMER voice command
+  // POST /api/customers (+ optional initial UDHAAR transaction) after shopkeeper confirmation
   const handleConfirmCreateCustomer = async () => {
     if (!pendingVoice || pendingVoice.parsed.intent !== 'CREATE_CUSTOMER') return;
 
@@ -569,14 +571,102 @@ export default function App() {
       return;
     }
 
+    const initialUdhaarAmount = pendingVoice.parsed.initialUdhaarAmount;
+    const txDescription = pendingVoice.parsed.description;
+
     setIsSavingTx(true);
     setVoiceError(null);
 
     try {
-      const createdRes = await customerApi.create({
-        name: customerName,
-        phone: pendingVoice.parsed.phone || null,
-      });
+      let targetCustomer = pendingVoice.createdCustomerForRetry || null;
+
+      if (!targetCustomer) {
+        const createdRes = await customerApi.create({
+          name: customerName,
+          phone: pendingVoice.parsed.phone || null,
+        });
+        targetCustomer = createdRes.data;
+      }
+
+      if (initialUdhaarAmount) {
+        try {
+          const txRes = await transactionApi.create({
+            customerId: targetCustomer.id,
+            type: 'UDHAAR',
+            amount: initialUdhaarAmount,
+            description: txDescription || 'Initial udhaar',
+            originalText: pendingVoice.originalText,
+            idempotencyKey: pendingVoice.idempotencyKey,
+          });
+
+          clearVoiceInputAfterSuccess();
+
+          try {
+            await syncAllData();
+          } catch {
+            // Post-save refresh failure should not revert input clearing
+          }
+
+          Speech.speak(
+            `${targetCustomer.name} add ho gaya aur ${txRes.data.amount} rupaye udhaar likh liya gaya hai.`,
+            { language: 'hi-IN' }
+          );
+
+          Alert.alert(
+            'Customer & Udhaar Saved',
+            `${targetCustomer.name} added successfully with ₹${formatINR(
+              txRes.data.amount
+            )} initial udhaar.`
+          );
+          return;
+        } catch (txErr: any) {
+          // If retry gets 409 duplicate, the initial transaction already exists in DB
+          if (txErr instanceof ApiError && txErr.status === 409) {
+            clearVoiceInputAfterSuccess();
+            try {
+              await syncAllData();
+            } catch {
+              // Ignore silent refresh error
+            }
+            Alert.alert(
+              'Already Recorded',
+              `${targetCustomer.name} aur uska ₹${formatINR(
+                initialUdhaarAmount
+              )} initial udhaar pehle hi record ho chuka hai.`
+            );
+            return;
+          }
+
+          const txMsg = txErr?.message || 'Initial udhaar save nahi ho paya.';
+          const partialMsg = `${targetCustomer.name} (#${targetCustomer.id}) create ho gaya hai, lekin ₹${formatINR(
+            initialUdhaarAmount
+          )} initial udhaar record nahi ho paya (${txMsg}). Retry dabayein — naya customer nahi banega.`;
+
+          setPendingVoice((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  selectedCustomer: {
+                    id: targetCustomer!.id,
+                    name: targetCustomer!.name,
+                  },
+                  createdCustomerForRetry: targetCustomer,
+                  partialFailureMessage: partialMsg,
+                }
+              : null
+          );
+          setVoiceError(partialMsg);
+
+          try {
+            await syncAllData();
+          } catch {
+            // Ignore silent refresh error
+          }
+
+          Alert.alert('Partial Save — Retry Udhaar', partialMsg);
+          return;
+        }
+      }
 
       clearVoiceInputAfterSuccess();
 
@@ -587,13 +677,13 @@ export default function App() {
       }
 
       Speech.speak(
-        `Naya customer ${createdRes.data.name} add ho gaya hai.`,
+        `Naya customer ${targetCustomer.name} add ho gaya hai.`,
         { language: 'hi-IN' }
       );
 
       Alert.alert(
         'Customer Created',
-        `${createdRes.data.name} (#${createdRes.data.id}) add ho gaya.`
+        `${targetCustomer.name} (#${targetCustomer.id}) add ho gaya.`
       );
     } catch (err: any) {
       const msg = err?.message || 'Customer save nahi ho paya.';
@@ -994,27 +1084,71 @@ export default function App() {
             {canConfirmCreateCustomer && pendingVoice ? (
               <View style={styles.confirmCard}>
                 <View style={styles.confirmTop}>
-                  <Text style={styles.confirmHeading}>Naya Customer Verify Karein</Text>
+                  <Text style={styles.confirmHeading}>
+                    {pendingVoice.createdCustomerForRetry
+                      ? 'Initial Udhaar Retry Karein'
+                      : 'Naya Customer Verify Karein'}
+                  </Text>
                   <View style={[styles.pillBadge, { backgroundColor: '#EFF6FF' }]}>
                     <Text style={[styles.pillText, { color: '#2563EB' }]}>
-                      + NEW CUSTOMER
+                      {pendingVoice.parsed.initialUdhaarAmount
+                        ? '+ CUSTOMER & UDHAAR'
+                        : '+ NEW CUSTOMER'}
                     </Text>
                   </View>
                 </View>
 
-                <View style={styles.detailGrid}>
-                  <View style={styles.detailRow}>
-                    <Text style={styles.detailKey}>Customer Name</Text>
-                    <Text style={styles.detailVal}>
-                      {pendingVoice.parsed.customerName}
+                {pendingVoice.partialFailureMessage ? (
+                  <View style={[styles.voiceErrorCard, { marginBottom: 12 }]}>
+                    <Ionicons name="warning" size={18} color="#DC2626" />
+                    <Text style={styles.voiceErrorText}>
+                      {pendingVoice.partialFailureMessage}
                     </Text>
                   </View>
-                  <View style={[styles.detailRow, { borderBottomWidth: 0 }]}>
+                ) : null}
+
+                <View style={styles.detailGrid}>
+                  <View style={styles.detailRow}>
+                    <Text style={styles.detailKey}>Customer</Text>
+                    <Text style={styles.detailVal}>
+                      {pendingVoice.createdCustomerForRetry
+                        ? `#${pendingVoice.createdCustomerForRetry.id} • ${pendingVoice.createdCustomerForRetry.name}`
+                        : pendingVoice.parsed.customerName}
+                    </Text>
+                  </View>
+                  <View
+                    style={[
+                      styles.detailRow,
+                      !pendingVoice.parsed.initialUdhaarAmount && { borderBottomWidth: 0 },
+                    ]}
+                  >
                     <Text style={styles.detailKey}>Phone</Text>
                     <Text style={styles.detailVal}>
                       {pendingVoice.parsed.phone || 'Not provided'}
                     </Text>
                   </View>
+                  {pendingVoice.parsed.initialUdhaarAmount ? (
+                    <View
+                      style={[
+                        styles.detailRow,
+                        !pendingVoice.parsed.description && { borderBottomWidth: 0 },
+                      ]}
+                    >
+                      <Text style={styles.detailKey}>Initial Udhaar</Text>
+                      <Text style={[styles.detailVal, styles.amountHighlight]}>
+                        ₹{formatINR(pendingVoice.parsed.initialUdhaarAmount)}
+                      </Text>
+                    </View>
+                  ) : null}
+                  {pendingVoice.parsed.initialUdhaarAmount &&
+                  pendingVoice.parsed.description ? (
+                    <View style={[styles.detailRow, { borderBottomWidth: 0 }]}>
+                      <Text style={styles.detailKey}>Description</Text>
+                      <Text style={[styles.detailVal, { maxWidth: '62%' }]} numberOfLines={2}>
+                        {pendingVoice.parsed.description}
+                      </Text>
+                    </View>
+                  ) : null}
                 </View>
 
                 <View style={styles.confirmActions}>
@@ -1040,7 +1174,11 @@ export default function App() {
                       <Ionicons name="person-add" size={18} color="#FFF" />
                     )}
                     <Text style={styles.confirmBtnText}>
-                      {isSavingTx ? 'Creating...' : 'Confirm & Create'}
+                      {isSavingTx
+                        ? 'Saving...'
+                        : pendingVoice.createdCustomerForRetry
+                        ? 'Retry Initial Udhaar'
+                        : 'Confirm & Create'}
                     </Text>
                   </TouchableOpacity>
                 </View>

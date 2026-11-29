@@ -26,7 +26,7 @@ Identify one intent from:
 - TODAY_SUMMARY: Asking for today's overall summary/report totals (customerName = null, amount = null, transactionType = null). Examples: "aaj ka hisaab", "today's summary".
 - TODAY_UDHAAR_CUSTOMERS: Asking specifically for the list/table of customers who took udhaar/credit TODAY ("aaj" / "today") (customerName = null, amount = null, transactionType = null). Examples: "Aaj kis kis customer ne udhaar liya?", "Jin customers ne aaj udhaar liya hai unki list dikhao", "Show customers who took udhaar today", "Give me today's credit customer report".
 - ALL_OUTSTANDING_CUSTOMERS: Asking for a general list/report of ALL customers who currently owe money / have pending udhaar (NOT a single named customer, and NOT limited to today) (customerName = null, amount = null, transactionType = null). Examples: "Show me the list of all customers who have taken udhaar", "Kin kin customers ka udhaar baaki hai?", "Kin kin logon ka udhaar baaki hai?", "Mujhe un sabhi customers ki list dikhao jinhone udhaar liya hai", "Sabhi udhaar wale customers dikhao", "Jin customers ka balance pending hai unki list dikhao", "Show me all customers who have outstanding debt", "Display the list of people who owe money", "Show all customers with pending balances".
-- CREATE_CUSTOMER: Adding/creating a new customer account without recording a credit/repayment amount (transactionType = null, amount = null). Examples: "Naya customer Ruben add karo", "Ruben naam ka customer bana do", "Add a new customer named Ruben", "Ruben ka account bana do", "Naya grahak Suresh jodo".
+- CREATE_CUSTOMER: Adding/creating a new customer account, optionally WITH an initial credit/udhaar amount (transactionType = null, amount = null). Examples: "Naya customer Ruben add karo", "Ruben naam ka customer bana do", "Add a new customer named Ruben", "Naya customer Rahul add karo aur 200 rupaye udhaar likho", "Rahul naam ka customer banao, usko 500 rupaye udhaar diya hai", "Create a new customer named Amit with an initial credit of 500 rupees", "Suresh ka account banao aur 1000 rupaye udhaar mein likho".
 - UNKNOWN: Unclear or unrelated request.
 
 Strict rules:
@@ -36,8 +36,10 @@ Strict rules:
 4. If amount is missing or unclear for ADD_CREDIT or RECORD_REPAYMENT, set amount = null, needsClarification = true, and provide a short clarificationQuestion.
 5. For REPAY_FULL_BALANCE, NEVER invent or extract a numeric amount — always set amount = null, transactionType = "JAMA", and needsClarification = false (unless customerName is missing).
 6. For ALL_OUTSTANDING_CUSTOMERS, TODAY_UDHAAR_CUSTOMERS, and TODAY_SUMMARY, set customerName = null, amount = null, transactionType = null, needsClarification = false.
-7. For CREATE_CUSTOMER, extract customerName and optional phone (if spoken), and set amount = null, transactionType = null, description = null.
-8. For amount in ADD_CREDIT or RECORD_REPAYMENT, extract digits/decimal only as a string (e.g. "450" or "450.50") without currency symbols.
+7. For CREATE_CUSTOMER:
+   - Extract customerName, optional phone (if spoken), optional initialUdhaarAmount (if an initial credit/udhaar amount is spoken, digits/decimal only as string without currency symbols; otherwise null), and optional description (e.g. item/reason if spoken, otherwise null).
+   - Always set amount = null and transactionType = null.
+8. For amount in ADD_CREDIT or RECORD_REPAYMENT, extract digits/decimal only as a string (e.g. "450" or "450.50") without currency symbols, and initialUdhaarAmount = null.
 9. Extract optional item/reason into description if mentioned (e.g. "Groceries", "cheeni aur chai"), otherwise null.
 10. Return ONLY valid JSON matching the schema.`;
 
@@ -53,6 +55,10 @@ const geminiResponseSchema = {
       nullable: true,
     },
     phone: {
+      type: Type.STRING,
+      nullable: true,
+    },
+    initialUdhaarAmount: {
       type: Type.STRING,
       nullable: true,
     },
@@ -81,6 +87,7 @@ const geminiResponseSchema = {
     "intent",
     "customerName",
     "phone",
+    "initialUdhaarAmount",
     "amount",
     "transactionType",
     "description",
@@ -96,26 +103,29 @@ function normalizeNullableString(val) {
   return str;
 }
 
+const optionalPositiveDecimalSchema = z
+  .union([z.string(), z.number(), z.null(), z.undefined()])
+  .transform((val) => {
+    if (val === null || val === undefined) return null;
+    const str = String(val).trim();
+    if (!str || str.toLowerCase() === "null") return null;
+    return str;
+  })
+  .refine(
+    (val) => {
+      if (val === null) return true;
+      if (!/^\d+(?:\.\d{1,2})?$/.test(val)) return false;
+      return new Prisma.Decimal(val).greaterThan(0);
+    },
+    { message: "Invalid amount returned by AI" }
+  );
+
 const aiIntentZodSchema = z.object({
   intent: z.enum(ALLOWED_INTENTS),
   customerName: z.unknown().transform(normalizeNullableString),
   phone: z.unknown().transform(normalizeNullableString),
-  amount: z
-    .union([z.string(), z.number(), z.null(), z.undefined()])
-    .transform((val) => {
-      if (val === null || val === undefined) return null;
-      const str = String(val).trim();
-      if (!str || str.toLowerCase() === "null") return null;
-      return str;
-    })
-    .refine(
-      (val) => {
-        if (val === null) return true;
-        if (!/^\d+(?:\.\d{1,2})?$/.test(val)) return false;
-        return new Prisma.Decimal(val).greaterThan(0);
-      },
-      { message: "Invalid amount returned by AI" }
-    ),
+  initialUdhaarAmount: optionalPositiveDecimalSchema,
+  amount: optionalPositiveDecimalSchema,
   transactionType: z
     .unknown()
     .transform(normalizeNullableString)
@@ -222,6 +232,7 @@ async function parseVoiceCommand(text) {
     intent,
     customerName,
     phone,
+    initialUdhaarAmount,
     amount,
     transactionType,
     description,
@@ -231,14 +242,22 @@ async function parseVoiceCommand(text) {
 
   if (intent === "ADD_CREDIT") {
     transactionType = "UDHAAR";
+    initialUdhaarAmount = null;
   } else if (intent === "RECORD_REPAYMENT") {
     transactionType = "JAMA";
+    initialUdhaarAmount = null;
   } else if (intent === "REPAY_FULL_BALANCE") {
     transactionType = "JAMA";
+    amount = null;
+    initialUdhaarAmount = null;
+  } else if (intent === "CREATE_CUSTOMER") {
+    initialUdhaarAmount = initialUdhaarAmount || amount || null;
+    transactionType = null;
     amount = null;
   } else {
     transactionType = null;
     amount = null;
+    initialUdhaarAmount = null;
   }
 
   let customer = null;
@@ -246,7 +265,6 @@ async function parseVoiceCommand(text) {
   let outstandingBalance = null;
 
   if (intent === "CREATE_CUSTOMER") {
-    description = null;
     if (!customerName) {
       needsClarification = true;
       clarificationQuestion =
@@ -367,6 +385,7 @@ async function parseVoiceCommand(text) {
   if (intent === "CREATE_CUSTOMER") {
     data.customerName = customerName;
     data.phone = phone;
+    data.initialUdhaarAmount = initialUdhaarAmount || null;
   }
 
   if (customerCandidates !== null) {

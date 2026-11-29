@@ -75,6 +75,7 @@ export interface VoiceParseResult {
   } | null;
   customerName?: string | null;
   phone?: string | null;
+  initialUdhaarAmount?: string | null;
   outstandingBalance?: string | null;
   customerCandidates?: VoiceCustomerCandidate[];
   amount: string | null;
