@@ -7,6 +7,17 @@ const {
   computeCustomerBalance,
 } = require("./customer.service");
 
+const TRANSACTION_SELECT = {
+  id: true,
+  customerId: true,
+  type: true,
+  amount: true,
+  description: true,
+  originalText: true,
+  idempotencyKey: true,
+  createdAt: true,
+};
+
 /**
  * Format transaction record with fixed 2-decimal string amount.
  */
@@ -15,6 +26,67 @@ function formatTransaction(tx) {
     ...tx,
     amount: new Prisma.Decimal(tx.amount).toFixed(2),
   };
+}
+
+/**
+ * Run a customer-locked atomic transaction with idempotency and P2002 duplicate protection.
+ */
+async function withLockedCustomerTransaction(rawCustomerId, idempotencyKey, buildTxData) {
+  const parsedCustomerId = parseCustomerId(rawCustomerId);
+  const effectiveKey = idempotencyKey || crypto.randomUUID();
+
+  try {
+    const created = await prisma.$transaction(async (tx) => {
+      const lockedCustomers = await tx.$queryRaw`
+        SELECT id, name FROM "Customer" WHERE id = ${parsedCustomerId} FOR UPDATE
+      `;
+
+      if (!lockedCustomers || lockedCustomers.length === 0) {
+        throw createHttpError(404, "Customer not found");
+      }
+
+      const existing = await tx.transaction.findUnique({
+        where: { idempotencyKey: effectiveKey },
+        select: TRANSACTION_SELECT,
+      });
+
+      if (existing) {
+        throw createHttpError(
+          409,
+          "Duplicate transaction request",
+          formatTransaction(existing)
+        );
+      }
+
+      const data = await buildTxData(tx, lockedCustomers[0]);
+
+      return tx.transaction.create({
+        data: {
+          ...data,
+          customerId: parsedCustomerId,
+          idempotencyKey: effectiveKey,
+        },
+        select: TRANSACTION_SELECT,
+      });
+    });
+
+    return formatTransaction(created);
+  } catch (error) {
+    if (error && error.code === "P2002") {
+      const existing = await prisma.transaction.findUnique({
+        where: { idempotencyKey: effectiveKey },
+        select: TRANSACTION_SELECT,
+      });
+
+      throw createHttpError(
+        409,
+        "Duplicate transaction request",
+        existing ? formatTransaction(existing) : undefined
+      );
+    }
+
+    throw error;
+  }
 }
 
 /**
@@ -29,45 +101,14 @@ async function recordTransaction({
   originalText,
   idempotencyKey,
 }) {
-  const parsedCustomerId = parseCustomerId(customerId);
   const decimalAmount = new Prisma.Decimal(amount);
-  const effectiveKey = idempotencyKey || crypto.randomUUID();
 
-  try {
-    const created = await prisma.$transaction(async (tx) => {
-      // Lock the parent Customer row to serialize balance checks & insertions per customer
-      const lockedCustomers = await tx.$queryRaw`
-        SELECT id, name FROM "Customer" WHERE id = ${parsedCustomerId} FOR UPDATE
-      `;
-
-      if (!lockedCustomers || lockedCustomers.length === 0) {
-        throw createHttpError(404, "Customer not found");
-      }
-
-      const existing = await tx.transaction.findUnique({
-        where: { idempotencyKey: effectiveKey },
-        select: {
-          id: true,
-          customerId: true,
-          type: true,
-          amount: true,
-          description: true,
-          originalText: true,
-          idempotencyKey: true,
-          createdAt: true,
-        },
-      });
-
-      if (existing) {
-        throw createHttpError(
-          409,
-          "Duplicate transaction request",
-          formatTransaction(existing)
-        );
-      }
-
+  return withLockedCustomerTransaction(
+    customerId,
+    idempotencyKey,
+    async (tx, customer) => {
       if (type === "JAMA") {
-        const balanceSummary = await computeCustomerBalance(tx, parsedCustomerId);
+        const balanceSummary = await computeCustomerBalance(tx, customer.id);
         if (decimalAmount.greaterThan(balanceSummary.outstandingBalanceDecimal)) {
           throw createHttpError(
             400,
@@ -76,55 +117,46 @@ async function recordTransaction({
         }
       }
 
-      return tx.transaction.create({
-        data: {
-          customerId: parsedCustomerId,
-          type,
-          amount: decimalAmount,
-          description: description || null,
-          originalText: originalText || null,
-          idempotencyKey: effectiveKey,
-        },
-        select: {
-          id: true,
-          customerId: true,
-          type: true,
-          amount: true,
-          description: true,
-          originalText: true,
-          idempotencyKey: true,
-          createdAt: true,
-        },
-      });
-    });
-
-    return formatTransaction(created);
-  } catch (error) {
-    // Fallback if a concurrent duplicate slipped past before commit
-    if (error && error.code === "P2002") {
-      const existing = await prisma.transaction.findUnique({
-        where: { idempotencyKey: effectiveKey },
-        select: {
-          id: true,
-          customerId: true,
-          type: true,
-          amount: true,
-          description: true,
-          originalText: true,
-          idempotencyKey: true,
-          createdAt: true,
-        },
-      });
-
-      throw createHttpError(
-        409,
-        "Duplicate transaction request",
-        existing ? formatTransaction(existing) : undefined
-      );
+      return {
+        type,
+        amount: decimalAmount,
+        description: description || null,
+        originalText: originalText || null,
+      };
     }
+  );
+}
 
-    throw error;
-  }
+/**
+ * Atomically read the customer's actual outstanding balance under a row lock
+ * and record a JAMA transaction for the entire remaining amount.
+ */
+async function repayFullBalance({
+  customerId,
+  description,
+  originalText,
+  idempotencyKey,
+}) {
+  return withLockedCustomerTransaction(
+    customerId,
+    idempotencyKey,
+    async (tx, customer) => {
+      const balanceSummary = await computeCustomerBalance(tx, customer.id);
+      if (balanceSummary.outstandingBalanceDecimal.lessThanOrEqualTo(0)) {
+        throw createHttpError(
+          400,
+          `${customer.name} has no pending outstanding balance`
+        );
+      }
+
+      return {
+        type: "JAMA",
+        amount: balanceSummary.outstandingBalanceDecimal,
+        description: description || "Full outstanding balance cleared",
+        originalText: originalText || null,
+      };
+    }
+  );
 }
 
 /**
@@ -144,14 +176,7 @@ async function getTransactions({ customerId, type }) {
   const transactions = await prisma.transaction.findMany({
     where,
     select: {
-      id: true,
-      customerId: true,
-      type: true,
-      amount: true,
-      description: true,
-      originalText: true,
-      idempotencyKey: true,
-      createdAt: true,
+      ...TRANSACTION_SELECT,
       customer: {
         select: {
           id: true,
@@ -168,5 +193,6 @@ async function getTransactions({ customerId, type }) {
 
 module.exports = {
   recordTransaction,
+  repayFullBalance,
   getTransactions,
 };

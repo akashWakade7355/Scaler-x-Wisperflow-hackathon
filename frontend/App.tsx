@@ -13,6 +13,7 @@ import {
   Platform,
   Modal,
   ActivityIndicator,
+  Keyboard,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Speech from 'expo-speech';
@@ -35,6 +36,7 @@ import {
   CustomerBalance,
   CustomerLedger,
   DashboardSummary,
+  TodayUdhaarCustomersReport,
   RecentTransaction,
   TransactionRecord,
   TransactionType,
@@ -83,6 +85,8 @@ export default function App() {
   const [pendingVoice, setPendingVoice] = useState<PendingVoiceState | null>(null);
   const [voiceBalanceResult, setVoiceBalanceResult] = useState<CustomerBalance | null>(null);
   const [voiceSummaryResult, setVoiceSummaryResult] = useState<DashboardSummary | null>(null);
+  const [voiceTodayUdhaarReport, setVoiceTodayUdhaarReport] =
+    useState<TodayUdhaarCustomersReport | null>(null);
   const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
 
   // Customers state
@@ -318,6 +322,7 @@ export default function App() {
       setVoiceSummaryResult(sumRes.data);
       setDashboardSummary(sumRes.data);
       setVoiceBalanceResult(null);
+      setVoiceTodayUdhaarReport(null);
       Speech.speak(
         `Aaj ka udhaar ${sumRes.data.todayUdhaar} rupaye, jama ${sumRes.data.todayJama} rupaye, aur kul baki ${sumRes.data.totalOutstanding} rupaye hai.`,
         { language: 'hi-IN' }
@@ -327,16 +332,42 @@ export default function App() {
     }
   };
 
+  // Fetch PostgreSQL report for TODAY_UDHAAR_CUSTOMERS intent
+  const fetchAndSpeakTodayUdhaarCustomers = async () => {
+    try {
+      const report = await dashboardApi.getTodayUdhaarCustomers();
+      setVoiceTodayUdhaarReport(report);
+      setVoiceBalanceResult(null);
+      setVoiceSummaryResult(null);
+
+      if (report.totalCustomers === 0) {
+        Speech.speak('Aaj kisi customer ne udhaar nahi liya hai.', { language: 'hi-IN' });
+      } else {
+        Speech.speak(
+          `Aaj ${report.totalCustomers} customers ne kul ${report.totalUdhaar} rupaye ka udhaar liya hai.`,
+          { language: 'hi-IN' }
+        );
+      }
+    } catch (err: any) {
+      setVoiceError(err?.message || "Today's udhaar report fetch nahi ho paya.");
+    }
+  };
+
   // POST /api/voice/parse (Only interprets; never saves transactions directly)
   const handleAnalyzeVoice = async (rawText: string) => {
     const trimmed = rawText.trim();
     if (!trimmed) return;
+
+    // Immediately dismiss keyboard & blur TextInput without clearing dictated text
+    Keyboard.dismiss();
+    inputRef.current?.blur();
 
     setIsProcessingVoice(true);
     setVoiceError(null);
     setPendingVoice(null);
     setVoiceBalanceResult(null);
     setVoiceSummaryResult(null);
+    setVoiceTodayUdhaarReport(null);
 
     try {
       const res = await voiceApi.parse(trimmed);
@@ -353,6 +384,8 @@ export default function App() {
         await fetchAndSpeakBalance(parsed.customer.id);
       } else if (parsed.intent === 'TODAY_SUMMARY') {
         await fetchAndSpeakSummary();
+      } else if (parsed.intent === 'TODAY_UDHAAR_CUSTOMERS') {
+        await fetchAndSpeakTodayUdhaarCustomers();
       } else if (parsed.needsClarification && parsed.clarificationQuestion) {
         Speech.speak(parsed.clarificationQuestion, { language: 'hi-IN' });
       }
@@ -366,6 +399,36 @@ export default function App() {
   // Candidate selection for duplicate customer names
   const handleSelectCandidate = async (candidate: VoiceCustomerCandidate) => {
     if (!pendingVoice) return;
+
+    if (pendingVoice.parsed.intent === 'REPAY_FULL_BALANCE') {
+      try {
+        const balRes = await customerApi.getBalance(candidate.id);
+        const outstanding = balRes.data.outstandingBalance;
+        const hasDebt = Number(outstanding) > 0;
+
+        const updatedParsed: VoiceParseResult = {
+          ...pendingVoice.parsed,
+          customer: { id: candidate.id, name: candidate.name },
+          amount: outstanding,
+          outstandingBalance: outstanding,
+          transactionType: 'JAMA',
+          needsClarification: !hasDebt,
+          clarificationQuestion: hasDebt
+            ? null
+            : `${candidate.name} ka koi udhaar baaki nahi hai (Current balance: ₹0.00).`,
+          requiresConfirmation: hasDebt,
+        };
+
+        setPendingVoice({
+          ...pendingVoice,
+          parsed: updatedParsed,
+          selectedCustomer: { id: candidate.id, name: candidate.name },
+        });
+      } catch (err: any) {
+        setVoiceError(err?.message || 'Customer balance fetch nahi ho paya.');
+      }
+      return;
+    }
 
     const updatedParsed: VoiceParseResult = {
       ...pendingVoice.parsed,
@@ -510,6 +573,58 @@ export default function App() {
     }
   };
 
+  // POST /api/transactions/repay-full only after shopkeeper confirms REPAY_FULL_BALANCE
+  const handleConfirmRepayFull = async () => {
+    if (!pendingVoice || pendingVoice.parsed.intent !== 'REPAY_FULL_BALANCE') return;
+
+    const { selectedCustomer, parsed, originalText, idempotencyKey } = pendingVoice;
+    if (!selectedCustomer) {
+      Alert.alert('Incomplete Entry', 'Customer zaroori hai.');
+      return;
+    }
+
+    setIsSavingTx(true);
+    setVoiceError(null);
+
+    try {
+      const txRes = await transactionApi.repayFull({
+        customerId: selectedCustomer.id,
+        description: parsed.description || 'Full outstanding balance cleared',
+        originalText,
+        idempotencyKey,
+      });
+
+      clearVoiceInputAfterSuccess();
+
+      try {
+        await syncAllData();
+        if (selectedLedgerCustomerId === selectedCustomer.id) {
+          await refreshOpenLedger(selectedCustomer.id);
+        }
+      } catch {
+        // Post-save refresh failure should not revert input clearing
+      }
+
+      Speech.speak(
+        `${selectedCustomer.name} ka poora ${txRes.data.amount} rupaye jama ho gaya hai. Hisaab clear hai.`,
+        { language: 'hi-IN' }
+      );
+
+      Alert.alert(
+        'Hisaab Cleared',
+        `${selectedCustomer.name} (#${selectedCustomer.id}) ke ₹${formatINR(
+          txRes.data.amount
+        )} JAMA save ho gaye. Balance ab ₹0.00 hai.`
+      );
+    } catch (err: any) {
+      const msg = err?.message || 'Full repayment save nahi ho paya.';
+      setVoiceError(msg);
+      Alert.alert('Repayment Failed', msg);
+    } finally {
+      setIsSavingTx(false);
+    }
+  };
+
   // Manual transaction inside Customer Ledger modal (reuses idempotencyKey on retry)
   const handleSaveManualTransaction = async () => {
     if (!selectedLedgerCustomerId) return;
@@ -590,6 +705,13 @@ export default function App() {
     pendingVoice.parsed.intent === 'CREATE_CUSTOMER' &&
     !pendingVoice.parsed.needsClarification &&
     Boolean(pendingVoice.parsed.customerName);
+
+  const canConfirmRepayFull =
+    pendingVoice !== null &&
+    pendingVoice.parsed.intent === 'REPAY_FULL_BALANCE' &&
+    !pendingVoice.parsed.needsClarification &&
+    pendingVoice.selectedCustomer !== null &&
+    Number(pendingVoice.parsed.amount || 0) > 0;
 
   return (
     <SafeAreaView style={styles.container}>
@@ -690,6 +812,7 @@ export default function App() {
                     setVoiceError(null);
                     setVoiceBalanceResult(null);
                     setVoiceSummaryResult(null);
+                    setVoiceTodayUdhaarReport(null);
                   }}
                 >
                   <Text style={styles.clearBtnText}>Clear</Text>
@@ -778,8 +901,10 @@ export default function App() {
             {pendingVoice &&
             !canConfirmPending &&
             !canConfirmCreateCustomer &&
+            !canConfirmRepayFull &&
             !voiceBalanceResult &&
-            !voiceSummaryResult ? (
+            !voiceSummaryResult &&
+            !voiceTodayUdhaarReport ? (
               <View style={styles.confirmCard}>
                 <View style={styles.confirmTop}>
                   <Text style={styles.confirmHeading}>Clarification Zaroori Hai</Text>
@@ -883,6 +1008,74 @@ export default function App() {
                     )}
                     <Text style={styles.confirmBtnText}>
                       {isSavingTx ? 'Creating...' : 'Confirm & Create'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            ) : null}
+
+            {/* Confirmation Card for REPAY_FULL_BALANCE */}
+            {canConfirmRepayFull && pendingVoice ? (
+              <View style={styles.confirmCard}>
+                <View style={styles.confirmTop}>
+                  <Text style={styles.confirmHeading}>Poora Hisaab Clear Karein</Text>
+                  <View style={[styles.pillBadge, { backgroundColor: '#F0FDF4' }]}>
+                    <Text style={[styles.pillText, { color: '#16A34A' }]}>
+                      FULL JAMA
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={styles.detailGrid}>
+                  <View style={styles.detailRow}>
+                    <Text style={styles.detailKey}>Customer</Text>
+                    <Text style={styles.detailVal}>
+                      #{pendingVoice.selectedCustomer?.id} •{' '}
+                      {pendingVoice.selectedCustomer?.name}
+                    </Text>
+                  </View>
+                  <View style={styles.detailRow}>
+                    <Text style={styles.detailKey}>Current Outstanding</Text>
+                    <Text style={[styles.detailVal, { color: '#DC2626' }]}>
+                      ₹{formatINR(pendingVoice.parsed.outstandingBalance || pendingVoice.parsed.amount)}
+                    </Text>
+                  </View>
+                  <View style={styles.detailRow}>
+                    <Text style={styles.detailKey}>Repayment Amount</Text>
+                    <Text style={[styles.detailVal, styles.amountHighlight]}>
+                      ₹{formatINR(pendingVoice.parsed.amount)}
+                    </Text>
+                  </View>
+                  <View style={[styles.detailRow, { borderBottomWidth: 0 }]}>
+                    <Text style={styles.detailKey}>Transaction Type</Text>
+                    <Text style={[styles.detailVal, { color: '#16A34A' }]}>JAMA</Text>
+                  </View>
+                </View>
+
+                <View style={styles.confirmActions}>
+                  <TouchableOpacity
+                    style={styles.undoBtn}
+                    onPress={() => {
+                      setPendingVoice(null);
+                      setVoiceError(null);
+                    }}
+                    disabled={isSavingTx}
+                  >
+                    <Text style={styles.undoBtnText}>Cancel</Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[styles.confirmBtn, isSavingTx && { opacity: 0.7 }]}
+                    onPress={handleConfirmRepayFull}
+                    disabled={isSavingTx}
+                  >
+                    {isSavingTx ? (
+                      <ActivityIndicator size="small" color="#FFF" />
+                    ) : (
+                      <Ionicons name="checkmark-done-circle" size={18} color="#FFF" />
+                    )}
+                    <Text style={styles.confirmBtnText}>
+                      {isSavingTx ? 'Clearing...' : 'Confirm Full Jama'}
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -1054,6 +1247,85 @@ export default function App() {
                     <Text style={styles.detailVal}>{voiceSummaryResult.totalCustomers}</Text>
                   </View>
                 </View>
+              </View>
+            ) : null}
+
+            {/* TODAY_UDHAAR_CUSTOMERS PostgreSQL Report Table */}
+            {voiceTodayUdhaarReport ? (
+              <View style={styles.confirmCard}>
+                <View style={styles.confirmTop}>
+                  <View>
+                    <Text style={styles.confirmHeading}>Aaj Udhaar Lene Wale Customers</Text>
+                    <Text style={styles.customerTime}>
+                      Date (IST): {voiceTodayUdhaarReport.date}
+                    </Text>
+                  </View>
+                  <View style={[styles.pillBadge, { backgroundColor: '#FEF2F2' }]}>
+                    <Text style={[styles.pillText, { color: '#DC2626' }]}>
+                      {voiceTodayUdhaarReport.totalCustomers} CUSTOMERS
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={styles.reportTotalsRow}>
+                  <Text style={styles.detailKey}>Aaj Ka Kul Udhaar</Text>
+                  <Text style={[styles.detailVal, { color: '#DC2626', fontSize: 16 }]}>
+                    ₹{formatINR(voiceTodayUdhaarReport.totalUdhaar)}
+                  </Text>
+                </View>
+
+                {voiceTodayUdhaarReport.customers.length === 0 ? (
+                  <View style={styles.emptyCard}>
+                    <Text style={styles.emptyText}>
+                      Aaj kisi bhi customer ne udhaar nahi liya hai.
+                    </Text>
+                  </View>
+                ) : (
+                  <ScrollView horizontal showsHorizontalScrollIndicator>
+                    <View style={styles.reportTable}>
+                      <View style={styles.reportTableHeader}>
+                        <Text style={[styles.reportHeaderCell, { width: 150 }]}>Customer</Text>
+                        <Text style={[styles.reportHeaderCell, { width: 115, textAlign: 'right' }]}>
+                          Today&apos;s Udhaar
+                        </Text>
+                        <Text style={[styles.reportHeaderCell, { width: 95, textAlign: 'right' }]}>
+                          Transactions
+                        </Text>
+                      </View>
+
+                      {voiceTodayUdhaarReport.customers.map((row) => (
+                        <TouchableOpacity
+                          key={row.customerId}
+                          style={styles.reportTableRow}
+                          onPress={() => openCustomerLedger(row.customerId)}
+                        >
+                          <Text
+                            style={[styles.reportCellName, { width: 150 }]}
+                            numberOfLines={1}
+                          >
+                            #{row.customerId} {row.customerName}
+                          </Text>
+                          <Text
+                            style={[
+                              styles.reportCellAmount,
+                              { width: 115, textAlign: 'right' },
+                            ]}
+                          >
+                            ₹{formatINR(row.totalUdhaar)}
+                          </Text>
+                          <Text
+                            style={[
+                              styles.reportCellCount,
+                              { width: 95, textAlign: 'right' },
+                            ]}
+                          >
+                            {row.transactionCount}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  </ScrollView>
+                )}
               </View>
             ) : null}
           </View>
@@ -2115,4 +2387,57 @@ const styles = StyleSheet.create({
   tabItem: { flex: 1, alignItems: 'center', gap: 3 },
   tabLabel: { fontSize: 11, fontFamily: 'JakartaMedium', color: '#64748B' },
   tabLabelActive: { color: '#2563EB', fontFamily: 'JakartaBold' },
+  reportTotalsRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    backgroundColor: '#F8FAFC',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 12,
+  },
+  reportTable: {
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 12,
+    overflow: 'hidden',
+  },
+  reportTableHeader: {
+    flexDirection: 'row',
+    backgroundColor: '#F1F5F9',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
+  },
+  reportHeaderCell: {
+    fontSize: 11,
+    fontFamily: 'JakartaBold',
+    color: '#475569',
+  },
+  reportTableRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+    backgroundColor: '#FFFFFF',
+  },
+  reportCellName: {
+    fontSize: 13,
+    fontFamily: 'JakartaBold',
+    color: '#0F172A',
+  },
+  reportCellAmount: {
+    fontSize: 13,
+    fontFamily: 'JakartaExtraBold',
+    color: '#DC2626',
+  },
+  reportCellCount: {
+    fontSize: 13,
+    fontFamily: 'JakartaSemiBold',
+    color: '#334155',
+  },
 });

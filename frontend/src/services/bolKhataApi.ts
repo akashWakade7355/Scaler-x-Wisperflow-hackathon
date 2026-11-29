@@ -5,8 +5,10 @@ export type TransactionType = 'UDHAAR' | 'JAMA';
 export type VoiceIntent =
   | 'ADD_CREDIT'
   | 'RECORD_REPAYMENT'
+  | 'REPAY_FULL_BALANCE'
   | 'CHECK_BALANCE'
   | 'TODAY_SUMMARY'
+  | 'TODAY_UDHAAR_CUSTOMERS'
   | 'CREATE_CUSTOMER'
   | 'UNKNOWN';
 
@@ -72,6 +74,7 @@ export interface VoiceParseResult {
   } | null;
   customerName?: string | null;
   phone?: string | null;
+  outstandingBalance?: string | null;
   customerCandidates?: VoiceCustomerCandidate[];
   amount: string | null;
   transactionType: TransactionType | null;
@@ -96,6 +99,22 @@ export interface RecentTransaction {
   amount: string;
   description: string | null;
   createdAt: string;
+}
+
+export interface TodayUdhaarCustomerItem {
+  customerId: number;
+  customerName: string;
+  totalUdhaar: string;
+  transactionCount: number;
+  lastTransactionAt: string;
+}
+
+export interface TodayUdhaarCustomersReport {
+  success: boolean;
+  date: string;
+  totalCustomers: number;
+  totalUdhaar: string;
+  customers: TodayUdhaarCustomerItem[];
 }
 
 interface ApiResponse<T> {
@@ -151,6 +170,17 @@ export const transactionApi = {
       body: JSON.stringify(input),
     }),
 
+  repayFull: (input: {
+    customerId: number;
+    description?: string | null;
+    originalText?: string | null;
+    idempotencyKey: string;
+  }) =>
+    apiRequest<ApiResponse<TransactionRecord>>('/api/transactions/repay-full', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
   list: (filters?: { customerId?: number; type?: TransactionType }) => {
     const params = new URLSearchParams();
     if (filters?.customerId !== undefined) {
@@ -181,4 +211,7 @@ export const dashboardApi = {
 
   getRecentTransactions: () =>
     apiRequest<ApiResponse<RecentTransaction[]>>('/api/dashboard/recent-transactions'),
+
+  getTodayUdhaarCustomers: () =>
+    apiRequest<TodayUdhaarCustomersReport>('/api/dashboard/today-udhaar-customers'),
 };

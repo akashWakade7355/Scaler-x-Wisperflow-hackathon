@@ -6,8 +6,10 @@ const customerService = require("./customer.service");
 const ALLOWED_INTENTS = [
   "ADD_CREDIT",
   "RECORD_REPAYMENT",
+  "REPAY_FULL_BALANCE",
   "CHECK_BALANCE",
   "TODAY_SUMMARY",
+  "TODAY_UDHAAR_CUSTOMERS",
   "CREATE_CUSTOMER",
   "UNKNOWN",
 ];
@@ -17,20 +19,24 @@ Understand Hindi, English, and Hinglish commands.
 
 Identify one intent from:
 - ADD_CREDIT: Shopkeeper gave goods on credit / udhaar (transactionType = "UDHAAR"). Examples: "udhaar likh lo", "khata mein daal do", "credit add karo", "ne 200 ka saman udhaar liya".
-- RECORD_REPAYMENT: Customer paid back money / jama (transactionType = "JAMA"). Examples: "jama kiye", "wapas diye", "paid", "diye", "payment received".
+- RECORD_REPAYMENT: Customer paid back a specific partial/fixed amount / jama (transactionType = "JAMA"). Examples: "ne 200 rupaye jama kiye", "wapas diye 500", "paid 300".
+- REPAY_FULL_BALANCE: Customer repaid or cleared their ENTIRE / FULL outstanding debt without specifying a number (transactionType = "JAMA", amount = null). Examples: "Ruben ne apna saara udhaar chuka diya", "Ruben ka poora hisaab clear kar do", "Ruben ka pura balance jama ho gaya", "Clear all outstanding dues of Ruben", "Ruben has repaid his entire debt", "Ruben ne saara paisa wapas kar diya".
 - CHECK_BALANCE: Asking how much a customer owes (transactionType = null, amount = null). Examples: "kitna udhaar baaki hai", "balance batao", "kitna hisaab hai".
-- TODAY_SUMMARY: Asking for today's overall summary/report (customerName = null, amount = null, transactionType = null). Examples: "aaj ka hisaab", "today's summary".
+- TODAY_SUMMARY: Asking for today's overall summary/report totals (customerName = null, amount = null, transactionType = null). Examples: "aaj ka hisaab", "today's summary".
+- TODAY_UDHAAR_CUSTOMERS: Asking for the list/table of customers who took udhaar/credit today (customerName = null, amount = null, transactionType = null). Examples: "Aaj kis kis customer ne udhaar liya?", "Jin customers ne aaj udhaar liya hai unki list dikhao", "Aaj udhaar lene wale customers ki list dikhao", "Aaj kin customers ka udhaar likha hai?", "Show customers who took udhaar today", "Give me today's credit customer report".
 - CREATE_CUSTOMER: Adding/creating a new customer account without recording a credit/repayment amount (transactionType = null, amount = null). Examples: "Naya customer Ruben add karo", "Ruben naam ka customer bana do", "Add a new customer named Ruben", "Ruben ka account bana do", "Naya grahak Suresh jodo".
 - UNKNOWN: Unclear or unrelated request.
 
 Strict rules:
 1. NEVER guess or invent missing customer names, phone numbers, or missing amounts.
-2. If customerName is missing for ADD_CREDIT, RECORD_REPAYMENT, CHECK_BALANCE, or CREATE_CUSTOMER, set customerName = null, needsClarification = true, and provide a short clarificationQuestion.
+2. If customerName is missing for ADD_CREDIT, RECORD_REPAYMENT, REPAY_FULL_BALANCE, CHECK_BALANCE, or CREATE_CUSTOMER, set customerName = null, needsClarification = true, and provide a short clarificationQuestion.
 3. If amount is missing or unclear for ADD_CREDIT or RECORD_REPAYMENT, set amount = null, needsClarification = true, and provide a short clarificationQuestion.
-4. For CREATE_CUSTOMER, extract customerName and optional phone (if spoken), and set amount = null, transactionType = null, description = null.
-5. For amount, extract digits/decimal only as a string (e.g. "450" or "450.50") without currency symbols.
-6. Extract optional item/reason into description if mentioned (e.g. "Groceries", "cheeni aur chai"), otherwise null.
-7. Return ONLY valid JSON matching the schema.`;
+4. For REPAY_FULL_BALANCE, NEVER invent or extract a numeric amount — always set amount = null, transactionType = "JAMA", and needsClarification = false (unless customerName is missing).
+5. For TODAY_UDHAAR_CUSTOMERS and TODAY_SUMMARY, set customerName = null, amount = null, transactionType = null, needsClarification = false.
+6. For CREATE_CUSTOMER, extract customerName and optional phone (if spoken), and set amount = null, transactionType = null, description = null.
+7. For amount in ADD_CREDIT or RECORD_REPAYMENT, extract digits/decimal only as a string (e.g. "450" or "450.50") without currency symbols.
+8. Extract optional item/reason into description if mentioned (e.g. "Groceries", "cheeni aur chai"), otherwise null.
+9. Return ONLY valid JSON matching the schema.`;
 
 const geminiResponseSchema = {
   type: Type.OBJECT,
@@ -224,6 +230,9 @@ async function parseVoiceCommand(text) {
     transactionType = "UDHAAR";
   } else if (intent === "RECORD_REPAYMENT") {
     transactionType = "JAMA";
+  } else if (intent === "REPAY_FULL_BALANCE") {
+    transactionType = "JAMA";
+    amount = null;
   } else {
     transactionType = null;
     amount = null;
@@ -231,6 +240,7 @@ async function parseVoiceCommand(text) {
 
   let customer = null;
   let customerCandidates = null;
+  let outstandingBalance = null;
 
   if (intent === "CREATE_CUSTOMER") {
     description = null;
@@ -245,9 +255,15 @@ async function parseVoiceCommand(text) {
     }
   }
 
+  if (intent === "TODAY_SUMMARY" || intent === "TODAY_UDHAAR_CUSTOMERS") {
+    needsClarification = false;
+    clarificationQuestion = null;
+  }
+
   const requiresCustomer =
     intent === "ADD_CREDIT" ||
     intent === "RECORD_REPAYMENT" ||
+    intent === "REPAY_FULL_BALANCE" ||
     intent === "CHECK_BALANCE";
 
   if (requiresCustomer) {
@@ -280,6 +296,21 @@ async function parseVoiceCommand(text) {
     }
   }
 
+  if (intent === "REPAY_FULL_BALANCE" && customer !== null) {
+    const balance = await customerService.getCustomerBalance(customer.id);
+    outstandingBalance = balance.outstandingBalance;
+
+    if (new Prisma.Decimal(balance.outstandingBalance).lessThanOrEqualTo(0)) {
+      amount = "0.00";
+      needsClarification = true;
+      clarificationQuestion = `${customer.name} ka koi udhaar baaki nahi hai (Current balance: ₹0.00).`;
+    } else {
+      amount = balance.outstandingBalance;
+      needsClarification = false;
+      clarificationQuestion = null;
+    }
+  }
+
   const requiresAmount =
     intent === "ADD_CREDIT" || intent === "RECORD_REPAYMENT";
 
@@ -302,6 +333,11 @@ async function parseVoiceCommand(text) {
       !needsClarification &&
       customer !== null &&
       amount !== null) ||
+    (intent === "REPAY_FULL_BALANCE" &&
+      !needsClarification &&
+      customer !== null &&
+      outstandingBalance !== null &&
+      new Prisma.Decimal(outstandingBalance).greaterThan(0)) ||
     (intent === "CREATE_CUSTOMER" &&
       !needsClarification &&
       Boolean(customerName));
@@ -316,6 +352,10 @@ async function parseVoiceCommand(text) {
     needsClarification,
     clarificationQuestion,
   };
+
+  if (intent === "REPAY_FULL_BALANCE" && outstandingBalance !== null) {
+    data.outstandingBalance = outstandingBalance;
+  }
 
   if (intent === "CREATE_CUSTOMER") {
     data.customerName = customerName;

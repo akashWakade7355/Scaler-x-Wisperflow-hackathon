@@ -5,5 +5,6 @@ const router = express.Router();
 
 router.get("/summary", dashboardController.getSummary);
 router.get("/recent-transactions", dashboardController.getRecentTransactions);
+router.get("/today-udhaar-customers", dashboardController.getTodayUdhaarCustomers);
 
 module.exports = router;

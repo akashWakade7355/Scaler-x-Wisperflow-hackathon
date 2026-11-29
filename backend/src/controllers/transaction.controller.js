@@ -54,6 +54,30 @@ const recordTransactionSchema = z.object({
     .transform((val) => val || null),
 });
 
+const repayFullSchema = z.object({
+  customerId: z.union([z.number(), z.string()], {
+    error: "customerId is required",
+  }),
+  description: z
+    .string()
+    .trim()
+    .optional()
+    .nullable()
+    .transform((val) => val || null),
+  originalText: z
+    .string()
+    .trim()
+    .optional()
+    .nullable()
+    .transform((val) => val || null),
+  idempotencyKey: z
+    .string()
+    .trim()
+    .optional()
+    .nullable()
+    .transform((val) => val || null),
+});
+
 const listTransactionsQuerySchema = z.object({
   customerId: z
     .string()
@@ -119,7 +143,29 @@ async function getTransactions(req, res, next) {
   }
 }
 
+async function repayFull(req, res, next) {
+  try {
+    const parsed = repayFullSchema.safeParse(req.body ?? {});
+
+    if (!parsed.success) {
+      const message = parsed.error.issues[0]?.message || "Invalid request body";
+      return next(createHttpError(400, message));
+    }
+
+    const transaction = await transactionService.repayFullBalance(parsed.data);
+
+    return res.status(201).json({
+      success: true,
+      message: "Full outstanding balance cleared successfully",
+      data: transaction,
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
 module.exports = {
   recordTransaction,
+  repayFull,
   getTransactions,
 };

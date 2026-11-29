@@ -17,7 +17,7 @@ function getTodayBoundsIST(now = new Date()) {
 
   const start = new Date(`${istDate}T00:00:00.000+05:30`);
   const end = new Date(start.getTime() + ONE_DAY_MS);
-  return { start, end };
+  return { istDate, start, end };
 }
 
 /**
@@ -111,7 +111,75 @@ async function getRecentTransactions() {
   }));
 }
 
+/**
+ * Aggregate today's UDHAAR transactions in Asia/Kolkata grouped by customer, newest first.
+ */
+async function getTodayUdhaarCustomers() {
+  const { istDate, start, end } = getTodayBoundsIST();
+
+  const grouped = await prisma.transaction.groupBy({
+    by: ["customerId"],
+    where: {
+      type: "UDHAAR",
+      createdAt: {
+        gte: start,
+        lt: end,
+      },
+    },
+    _sum: { amount: true },
+    _count: { _all: true },
+    _max: { createdAt: true },
+  });
+
+  if (grouped.length === 0) {
+    return {
+      date: istDate,
+      totalCustomers: 0,
+      totalUdhaar: "0.00",
+      customers: [],
+    };
+  }
+
+  const customerIds = grouped.map((row) => row.customerId);
+  const customerRows = await prisma.customer.findMany({
+    where: { id: { in: customerIds } },
+    select: { id: true, name: true },
+  });
+  const nameById = new Map(customerRows.map((c) => [c.id, c.name]));
+
+  let overallTotal = new Prisma.Decimal(0);
+
+  const customers = grouped
+    .map((row) => {
+      const sum = row._sum.amount
+        ? new Prisma.Decimal(row._sum.amount)
+        : new Prisma.Decimal(0);
+      overallTotal = overallTotal.plus(sum);
+
+      return {
+        customerId: row.customerId,
+        customerName: nameById.get(row.customerId) || `Customer #${row.customerId}`,
+        totalUdhaar: sum.toFixed(2),
+        transactionCount: row._count._all,
+        lastTransactionAt: row._max.createdAt,
+      };
+    })
+    .sort((a, b) => {
+      const tA = a.lastTransactionAt ? new Date(a.lastTransactionAt).getTime() : 0;
+      const tB = b.lastTransactionAt ? new Date(b.lastTransactionAt).getTime() : 0;
+      return tB - tA;
+    });
+
+  return {
+    date: istDate,
+    totalCustomers: customers.length,
+    totalUdhaar: overallTotal.toFixed(2),
+    customers,
+  };
+}
+
 module.exports = {
   getDashboardSummary,
   getRecentTransactions,
+  getTodayUdhaarCustomers,
 };

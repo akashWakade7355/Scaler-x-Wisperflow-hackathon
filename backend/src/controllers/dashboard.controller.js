@@ -24,7 +24,20 @@ async function getRecentTransactions(req, res, next) {
   }
 }
 
+async function getTodayUdhaarCustomers(req, res, next) {
+  try {
+    const report = await dashboardService.getTodayUdhaarCustomers();
+    return res.status(200).json({
+      success: true,
+      ...report,
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
 module.exports = {
   getSummary,
   getRecentTransactions,
+  getTodayUdhaarCustomers,
 };
