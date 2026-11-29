@@ -93,6 +93,7 @@ export default function App() {
   const [voiceOutstandingReport, setVoiceOutstandingReport] =
     useState<OutstandingCustomersReport | null>(null);
   const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const ignoreTextEventsUntilRef = useRef<number>(0);
 
   // Customers state
   const [customers, setCustomers] = useState<CustomerWithBalance[]>([]);
@@ -495,12 +496,22 @@ export default function App() {
     }
   };
 
+  const handleVoiceTextChange = (text: string) => {
+    if (Date.now() < ignoreTextEventsUntilRef.current) {
+      return;
+    }
+    setVoiceText(text);
+  };
+
   const clearVoiceInputAfterSuccess = () => {
+    // Ignore delayed native Android IME / EditText blur or clear onChangeText events
+    ignoreTextEventsUntilRef.current = Date.now() + 400;
+    Keyboard.dismiss();
+    inputRef.current?.blur();
+    inputRef.current?.clear();
     setVoiceText('');
     setPendingVoice(null);
     setVoiceError(null);
-    inputRef.current?.clear();
-    inputRef.current?.blur();
     setVoiceInputKey((prev) => prev + 1);
   };
 
@@ -921,13 +932,20 @@ export default function App() {
                 placeholderTextColor="#94A3B8"
                 multiline
                 value={voiceText}
-                onChangeText={setVoiceText}
+                onChangeText={handleVoiceTextChange}
+                onFocus={() => {
+                  ignoreTextEventsUntilRef.current = 0;
+                }}
               />
 
               <View style={styles.voiceFooter}>
                 <TouchableOpacity
                   style={styles.clearBtn}
                   onPress={() => {
+                    ignoreTextEventsUntilRef.current = Date.now() + 300;
+                    Keyboard.dismiss();
+                    inputRef.current?.blur();
+                    inputRef.current?.clear();
                     setVoiceText('');
                     setPendingVoice(null);
                     setVoiceError(null);
@@ -935,6 +953,7 @@ export default function App() {
                     setVoiceSummaryResult(null);
                     setVoiceTodayUdhaarReport(null);
                     setVoiceOutstandingReport(null);
+                    setVoiceInputKey((prev) => prev + 1);
                   }}
                 >
                   <Text style={styles.clearBtnText}>Clear</Text>
