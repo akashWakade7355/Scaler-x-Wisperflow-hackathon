@@ -178,8 +178,98 @@ async function getTodayUdhaarCustomers() {
   };
 }
 
+/**
+ * Aggregate all customers with outstanding balance > 0 (Total UDHAAR - Total JAMA),
+ * sorted by highest outstanding balance first using Prisma.Decimal.
+ */
+async function getOutstandingCustomers() {
+  const grouped = await prisma.transaction.groupBy({
+    by: ["customerId", "type"],
+    _sum: { amount: true },
+  });
+
+  if (grouped.length === 0) {
+    return {
+      totalCustomers: 0,
+      totalOutstanding: "0.00",
+      customers: [],
+    };
+  }
+
+  const totalsByCustomer = new Map();
+
+  for (const row of grouped) {
+    const sum = row._sum.amount
+      ? new Prisma.Decimal(row._sum.amount)
+      : new Prisma.Decimal(0);
+
+    let entry = totalsByCustomer.get(row.customerId);
+    if (!entry) {
+      entry = {
+        udhaar: new Prisma.Decimal(0),
+        jama: new Prisma.Decimal(0),
+      };
+      totalsByCustomer.set(row.customerId, entry);
+    }
+
+    if (row.type === "UDHAAR") {
+      entry.udhaar = entry.udhaar.plus(sum);
+    } else if (row.type === "JAMA") {
+      entry.jama = entry.jama.plus(sum);
+    }
+  }
+
+  const positiveIds = [];
+  for (const [customerId, totals] of totalsByCustomer.entries()) {
+    if (totals.udhaar.minus(totals.jama).greaterThan(0)) {
+      positiveIds.push(customerId);
+    }
+  }
+
+  if (positiveIds.length === 0) {
+    return {
+      totalCustomers: 0,
+      totalOutstanding: "0.00",
+      customers: [],
+    };
+  }
+
+  const customerRows = await prisma.customer.findMany({
+    where: { id: { in: positiveIds } },
+    select: { id: true, name: true },
+  });
+  const nameById = new Map(customerRows.map((c) => [c.id, c.name]));
+
+  let combinedOutstanding = new Prisma.Decimal(0);
+
+  const customers = positiveIds
+    .map((customerId) => {
+      const totals = totalsByCustomer.get(customerId);
+      const outstanding = totals.udhaar.minus(totals.jama);
+      combinedOutstanding = combinedOutstanding.plus(outstanding);
+
+      return {
+        customerId,
+        customerName: nameById.get(customerId) || `Customer #${customerId}`,
+        totalUdhaar: totals.udhaar.toFixed(2),
+        totalJama: totals.jama.toFixed(2),
+        outstandingBalance: outstanding.toFixed(2),
+        _sortVal: outstanding,
+      };
+    })
+    .sort((a, b) => b._sortVal.comparedTo(a._sortVal))
+    .map(({ _sortVal, ...rest }) => rest);
+
+  return {
+    totalCustomers: customers.length,
+    totalOutstanding: combinedOutstanding.toFixed(2),
+    customers,
+  };
+}
+
 module.exports = {
   getDashboardSummary,
   getRecentTransactions,
   getTodayUdhaarCustomers,
+  getOutstandingCustomers,
 };

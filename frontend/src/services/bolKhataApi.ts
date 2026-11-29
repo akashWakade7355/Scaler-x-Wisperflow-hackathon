@@ -9,6 +9,7 @@ export type VoiceIntent =
   | 'CHECK_BALANCE'
   | 'TODAY_SUMMARY'
   | 'TODAY_UDHAAR_CUSTOMERS'
+  | 'ALL_OUTSTANDING_CUSTOMERS'
   | 'CREATE_CUSTOMER'
   | 'UNKNOWN';
 
@@ -117,6 +118,21 @@ export interface TodayUdhaarCustomersReport {
   customers: TodayUdhaarCustomerItem[];
 }
 
+export interface OutstandingCustomerItem {
+  customerId: number;
+  customerName: string;
+  totalUdhaar: string;
+  totalJama: string;
+  outstandingBalance: string;
+}
+
+export interface OutstandingCustomersReport {
+  success: boolean;
+  totalCustomers: number;
+  totalOutstanding: string;
+  customers: OutstandingCustomerItem[];
+}
+
 interface ApiResponse<T> {
   success: boolean;
   message?: string;
@@ -214,4 +230,7 @@ export const dashboardApi = {
 
   getTodayUdhaarCustomers: () =>
     apiRequest<TodayUdhaarCustomersReport>('/api/dashboard/today-udhaar-customers'),
+
+  getOutstandingCustomers: () =>
+    apiRequest<OutstandingCustomersReport>('/api/dashboard/outstanding-customers'),
 };

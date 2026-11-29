@@ -37,6 +37,7 @@ import {
   CustomerLedger,
   DashboardSummary,
   TodayUdhaarCustomersReport,
+  OutstandingCustomersReport,
   RecentTransaction,
   TransactionRecord,
   TransactionType,
@@ -87,6 +88,8 @@ export default function App() {
   const [voiceSummaryResult, setVoiceSummaryResult] = useState<DashboardSummary | null>(null);
   const [voiceTodayUdhaarReport, setVoiceTodayUdhaarReport] =
     useState<TodayUdhaarCustomersReport | null>(null);
+  const [voiceOutstandingReport, setVoiceOutstandingReport] =
+    useState<OutstandingCustomersReport | null>(null);
   const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
 
   // Customers state
@@ -339,6 +342,7 @@ export default function App() {
       setVoiceTodayUdhaarReport(report);
       setVoiceBalanceResult(null);
       setVoiceSummaryResult(null);
+      setVoiceOutstandingReport(null);
 
       if (report.totalCustomers === 0) {
         Speech.speak('Aaj kisi customer ne udhaar nahi liya hai.', { language: 'hi-IN' });
@@ -350,6 +354,30 @@ export default function App() {
       }
     } catch (err: any) {
       setVoiceError(err?.message || "Today's udhaar report fetch nahi ho paya.");
+    }
+  };
+
+  // Fetch PostgreSQL report for ALL_OUTSTANDING_CUSTOMERS intent
+  const fetchAndSpeakOutstandingCustomers = async () => {
+    try {
+      const report = await dashboardApi.getOutstandingCustomers();
+      setVoiceOutstandingReport(report);
+      setVoiceBalanceResult(null);
+      setVoiceSummaryResult(null);
+      setVoiceTodayUdhaarReport(null);
+
+      if (report.totalCustomers === 0) {
+        Speech.speak('Abhi kisi bhi customer par koi udhaar baaki nahi hai.', {
+          language: 'hi-IN',
+        });
+      } else {
+        Speech.speak(
+          `Kul ${report.totalCustomers} customers par ${report.totalOutstanding} rupaye ka udhaar baaki hai.`,
+          { language: 'hi-IN' }
+        );
+      }
+    } catch (err: any) {
+      setVoiceError(err?.message || 'Outstanding customers report fetch nahi ho paya.');
     }
   };
 
@@ -368,6 +396,7 @@ export default function App() {
     setVoiceBalanceResult(null);
     setVoiceSummaryResult(null);
     setVoiceTodayUdhaarReport(null);
+    setVoiceOutstandingReport(null);
 
     try {
       const res = await voiceApi.parse(trimmed);
@@ -386,6 +415,8 @@ export default function App() {
         await fetchAndSpeakSummary();
       } else if (parsed.intent === 'TODAY_UDHAAR_CUSTOMERS') {
         await fetchAndSpeakTodayUdhaarCustomers();
+      } else if (parsed.intent === 'ALL_OUTSTANDING_CUSTOMERS') {
+        await fetchAndSpeakOutstandingCustomers();
       } else if (parsed.needsClarification && parsed.clarificationQuestion) {
         Speech.speak(parsed.clarificationQuestion, { language: 'hi-IN' });
       }
@@ -813,6 +844,7 @@ export default function App() {
                     setVoiceBalanceResult(null);
                     setVoiceSummaryResult(null);
                     setVoiceTodayUdhaarReport(null);
+                    setVoiceOutstandingReport(null);
                   }}
                 >
                   <Text style={styles.clearBtnText}>Clear</Text>
@@ -904,7 +936,8 @@ export default function App() {
             !canConfirmRepayFull &&
             !voiceBalanceResult &&
             !voiceSummaryResult &&
-            !voiceTodayUdhaarReport ? (
+            !voiceTodayUdhaarReport &&
+            !voiceOutstandingReport ? (
               <View style={styles.confirmCard}>
                 <View style={styles.confirmTop}>
                   <Text style={styles.confirmHeading}>Clarification Zaroori Hai</Text>
@@ -1320,6 +1353,94 @@ export default function App() {
                             ]}
                           >
                             {row.transactionCount}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  </ScrollView>
+                )}
+              </View>
+            ) : null}
+
+            {/* ALL_OUTSTANDING_CUSTOMERS PostgreSQL Report Table */}
+            {voiceOutstandingReport ? (
+              <View style={styles.confirmCard}>
+                <View style={styles.confirmTop}>
+                  <View>
+                    <Text style={styles.confirmHeading}>Udhaar Baaki Customers</Text>
+                    <Text style={styles.customerTime}>Sorted by highest pending debt</Text>
+                  </View>
+                  <View style={[styles.pillBadge, { backgroundColor: '#FEF2F2' }]}>
+                    <Text style={[styles.pillText, { color: '#DC2626' }]}>
+                      {voiceOutstandingReport.totalCustomers} CUSTOMERS
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={styles.reportTotalsRow}>
+                  <Text style={styles.detailKey}>Combined Outstanding</Text>
+                  <Text style={[styles.detailVal, { color: '#DC2626', fontSize: 16 }]}>
+                    ₹{formatINR(voiceOutstandingReport.totalOutstanding)}
+                  </Text>
+                </View>
+
+                {voiceOutstandingReport.customers.length === 0 ? (
+                  <View style={styles.emptyCard}>
+                    <Text style={styles.emptyText}>
+                      Abhi kisi bhi customer par koi udhaar baaki nahi hai.
+                    </Text>
+                  </View>
+                ) : (
+                  <ScrollView horizontal showsHorizontalScrollIndicator>
+                    <View style={styles.reportTable}>
+                      <View style={styles.reportTableHeader}>
+                        <Text style={[styles.reportHeaderCell, { width: 135 }]}>Customer</Text>
+                        <Text style={[styles.reportHeaderCell, { width: 95, textAlign: 'right' }]}>
+                          Total Udhaar
+                        </Text>
+                        <Text style={[styles.reportHeaderCell, { width: 90, textAlign: 'right' }]}>
+                          Total Jama
+                        </Text>
+                        <Text style={[styles.reportHeaderCell, { width: 100, textAlign: 'right' }]}>
+                          Outstanding
+                        </Text>
+                      </View>
+
+                      {voiceOutstandingReport.customers.map((row) => (
+                        <TouchableOpacity
+                          key={row.customerId}
+                          style={styles.reportTableRow}
+                          onPress={() => openCustomerLedger(row.customerId)}
+                        >
+                          <Text
+                            style={[styles.reportCellName, { width: 135 }]}
+                            numberOfLines={1}
+                          >
+                            #{row.customerId} {row.customerName}
+                          </Text>
+                          <Text
+                            style={[
+                              styles.reportCellCount,
+                              { width: 95, textAlign: 'right' },
+                            ]}
+                          >
+                            ₹{formatINR(row.totalUdhaar)}
+                          </Text>
+                          <Text
+                            style={[
+                              styles.reportCellJama,
+                              { width: 90, textAlign: 'right' },
+                            ]}
+                          >
+                            ₹{formatINR(row.totalJama)}
+                          </Text>
+                          <Text
+                            style={[
+                              styles.reportCellAmount,
+                              { width: 100, textAlign: 'right' },
+                            ]}
+                          >
+                            ₹{formatINR(row.outstandingBalance)}
                           </Text>
                         </TouchableOpacity>
                       ))}
@@ -2434,6 +2555,11 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontFamily: 'JakartaExtraBold',
     color: '#DC2626',
+  },
+  reportCellJama: {
+    fontSize: 13,
+    fontFamily: 'JakartaSemiBold',
+    color: '#16A34A',
   },
   reportCellCount: {
     fontSize: 13,

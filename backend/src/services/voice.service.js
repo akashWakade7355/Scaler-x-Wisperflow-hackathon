@@ -10,6 +10,7 @@ const ALLOWED_INTENTS = [
   "CHECK_BALANCE",
   "TODAY_SUMMARY",
   "TODAY_UDHAAR_CUSTOMERS",
+  "ALL_OUTSTANDING_CUSTOMERS",
   "CREATE_CUSTOMER",
   "UNKNOWN",
 ];
@@ -21,22 +22,24 @@ Identify one intent from:
 - ADD_CREDIT: Shopkeeper gave goods on credit / udhaar (transactionType = "UDHAAR"). Examples: "udhaar likh lo", "khata mein daal do", "credit add karo", "ne 200 ka saman udhaar liya".
 - RECORD_REPAYMENT: Customer paid back a specific partial/fixed amount / jama (transactionType = "JAMA"). Examples: "ne 200 rupaye jama kiye", "wapas diye 500", "paid 300".
 - REPAY_FULL_BALANCE: Customer repaid or cleared their ENTIRE / FULL outstanding debt without specifying a number (transactionType = "JAMA", amount = null). Examples: "Ruben ne apna saara udhaar chuka diya", "Ruben ka poora hisaab clear kar do", "Ruben ka pura balance jama ho gaya", "Clear all outstanding dues of Ruben", "Ruben has repaid his entire debt", "Ruben ne saara paisa wapas kar diya".
-- CHECK_BALANCE: Asking how much a customer owes (transactionType = null, amount = null). Examples: "kitna udhaar baaki hai", "balance batao", "kitna hisaab hai".
+- CHECK_BALANCE: Asking how much ONE specific named customer owes (transactionType = null, amount = null). Examples: "Raju ka balance batao", "Amit ka kitna udhaar baaki hai?".
 - TODAY_SUMMARY: Asking for today's overall summary/report totals (customerName = null, amount = null, transactionType = null). Examples: "aaj ka hisaab", "today's summary".
-- TODAY_UDHAAR_CUSTOMERS: Asking for the list/table of customers who took udhaar/credit today (customerName = null, amount = null, transactionType = null). Examples: "Aaj kis kis customer ne udhaar liya?", "Jin customers ne aaj udhaar liya hai unki list dikhao", "Aaj udhaar lene wale customers ki list dikhao", "Aaj kin customers ka udhaar likha hai?", "Show customers who took udhaar today", "Give me today's credit customer report".
+- TODAY_UDHAAR_CUSTOMERS: Asking specifically for the list/table of customers who took udhaar/credit TODAY ("aaj" / "today") (customerName = null, amount = null, transactionType = null). Examples: "Aaj kis kis customer ne udhaar liya?", "Jin customers ne aaj udhaar liya hai unki list dikhao", "Show customers who took udhaar today", "Give me today's credit customer report".
+- ALL_OUTSTANDING_CUSTOMERS: Asking for a general list/report of ALL customers who currently owe money / have pending udhaar (NOT a single named customer, and NOT limited to today) (customerName = null, amount = null, transactionType = null). Examples: "Show me the list of all customers who have taken udhaar", "Kin kin customers ka udhaar baaki hai?", "Kin kin logon ka udhaar baaki hai?", "Mujhe un sabhi customers ki list dikhao jinhone udhaar liya hai", "Sabhi udhaar wale customers dikhao", "Jin customers ka balance pending hai unki list dikhao", "Show me all customers who have outstanding debt", "Display the list of people who owe money", "Show all customers with pending balances".
 - CREATE_CUSTOMER: Adding/creating a new customer account without recording a credit/repayment amount (transactionType = null, amount = null). Examples: "Naya customer Ruben add karo", "Ruben naam ka customer bana do", "Add a new customer named Ruben", "Ruben ka account bana do", "Naya grahak Suresh jodo".
 - UNKNOWN: Unclear or unrelated request.
 
 Strict rules:
 1. NEVER guess or invent missing customer names, phone numbers, or missing amounts.
-2. If customerName is missing for ADD_CREDIT, RECORD_REPAYMENT, REPAY_FULL_BALANCE, CHECK_BALANCE, or CREATE_CUSTOMER, set customerName = null, needsClarification = true, and provide a short clarificationQuestion.
-3. If amount is missing or unclear for ADD_CREDIT or RECORD_REPAYMENT, set amount = null, needsClarification = true, and provide a short clarificationQuestion.
-4. For REPAY_FULL_BALANCE, NEVER invent or extract a numeric amount — always set amount = null, transactionType = "JAMA", and needsClarification = false (unless customerName is missing).
-5. For TODAY_UDHAAR_CUSTOMERS and TODAY_SUMMARY, set customerName = null, amount = null, transactionType = null, needsClarification = false.
-6. For CREATE_CUSTOMER, extract customerName and optional phone (if spoken), and set amount = null, transactionType = null, description = null.
-7. For amount in ADD_CREDIT or RECORD_REPAYMENT, extract digits/decimal only as a string (e.g. "450" or "450.50") without currency symbols.
-8. Extract optional item/reason into description if mentioned (e.g. "Groceries", "cheeni aur chai"), otherwise null.
-9. Return ONLY valid JSON matching the schema.`;
+2. Do NOT confuse ALL_OUTSTANDING_CUSTOMERS with CHECK_BALANCE: if the user asks for a list of multiple/all customers who owe udhaar ("kin kin", "sabhi", "all customers", "list of people") without naming a specific individual, ALWAYS choose ALL_OUTSTANDING_CUSTOMERS and set customerName = null, needsClarification = false.
+3. If customerName is missing for ADD_CREDIT, RECORD_REPAYMENT, REPAY_FULL_BALANCE, CHECK_BALANCE (for an individual), or CREATE_CUSTOMER, set customerName = null, needsClarification = true, and provide a short clarificationQuestion.
+4. If amount is missing or unclear for ADD_CREDIT or RECORD_REPAYMENT, set amount = null, needsClarification = true, and provide a short clarificationQuestion.
+5. For REPAY_FULL_BALANCE, NEVER invent or extract a numeric amount — always set amount = null, transactionType = "JAMA", and needsClarification = false (unless customerName is missing).
+6. For ALL_OUTSTANDING_CUSTOMERS, TODAY_UDHAAR_CUSTOMERS, and TODAY_SUMMARY, set customerName = null, amount = null, transactionType = null, needsClarification = false.
+7. For CREATE_CUSTOMER, extract customerName and optional phone (if spoken), and set amount = null, transactionType = null, description = null.
+8. For amount in ADD_CREDIT or RECORD_REPAYMENT, extract digits/decimal only as a string (e.g. "450" or "450.50") without currency symbols.
+9. Extract optional item/reason into description if mentioned (e.g. "Groceries", "cheeni aur chai"), otherwise null.
+10. Return ONLY valid JSON matching the schema.`;
 
 const geminiResponseSchema = {
   type: Type.OBJECT,
@@ -255,7 +258,11 @@ async function parseVoiceCommand(text) {
     }
   }
 
-  if (intent === "TODAY_SUMMARY" || intent === "TODAY_UDHAAR_CUSTOMERS") {
+  if (
+    intent === "TODAY_SUMMARY" ||
+    intent === "TODAY_UDHAAR_CUSTOMERS" ||
+    intent === "ALL_OUTSTANDING_CUSTOMERS"
+  ) {
     needsClarification = false;
     clarificationQuestion = null;
   }
