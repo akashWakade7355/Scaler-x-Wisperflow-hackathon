@@ -3,6 +3,8 @@ require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
 const prisma = require("./src/config/prisma");
+const customerRoutes = require("./src/routes/customer.routes");
+const transactionRoutes = require("./src/routes/transaction.routes");
 
 const app = express();
 const PORT = process.env.PORT || 5001;
@@ -23,12 +25,16 @@ app.get("/health", async (req, res, next) => {
   }
 });
 
+app.use("/api/customers", customerRoutes);
+app.use("/api/transactions", transactionRoutes);
+
 app.use((err, req, res, next) => {
   console.error(err);
   const statusCode = err.statusCode || err.status || 500;
   res.status(statusCode).json({
     success: false,
     message: err.message || "Internal server error",
+    ...(err.data !== undefined ? { data: err.data } : {}),
   });
 });
 
