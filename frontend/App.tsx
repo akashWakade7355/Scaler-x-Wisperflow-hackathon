@@ -6,15 +6,19 @@ import {
   TextInput,
   TouchableOpacity,
   ScrollView,
-  SafeAreaView,
   Linking,
   Alert,
-  StatusBar,
   Platform,
   Modal,
   ActivityIndicator,
   Keyboard,
 } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
+import {
+  SafeAreaProvider,
+  initialWindowMetrics,
+  useSafeAreaInsets,
+} from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as Speech from 'expo-speech';
 import {
@@ -65,7 +69,8 @@ interface PendingVoiceState {
 
 type DashboardFilter = 'RECENT' | 'ALL' | 'UDHAAR' | 'JAMA';
 
-export default function App() {
+function BolKhataScreen() {
+  const insets = useSafeAreaInsets();
   const [fontsLoaded] = useFonts({
     JakartaRegular: PlusJakartaSans_400Regular,
     JakartaMedium: PlusJakartaSans_500Medium,
@@ -846,11 +851,20 @@ export default function App() {
     Number(pendingVoice.parsed.amount || 0) > 0;
 
   return (
-    <SafeAreaView style={styles.container}>
-      <StatusBar barStyle="light-content" />
+    <View style={styles.container}>
+      <StatusBar style="light" />
 
       {/* Header */}
-      <View style={styles.header}>
+      <View
+        style={[
+          styles.header,
+          {
+            paddingTop: insets.top + (Platform.OS === 'android' ? 14 : 10),
+            paddingLeft: Math.max(20, insets.left),
+            paddingRight: Math.max(20, insets.right),
+          },
+        ]}
+      >
         <View>
           <View style={styles.brandRow}>
             <Text style={styles.headerTitle}>Bol-Khata</Text>
@@ -1878,7 +1892,7 @@ export default function App() {
         onRequestClose={() => setIsAddModalVisible(false)}
       >
         <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
+          <View style={[styles.modalCard, { paddingBottom: Math.max(22, insets.bottom + 16) }]}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>Naya Customer Jodein</Text>
               <TouchableOpacity onPress={() => setIsAddModalVisible(false)}>
@@ -1951,7 +1965,12 @@ export default function App() {
         onRequestClose={() => setSelectedLedgerCustomerId(null)}
       >
         <View style={styles.modalOverlay}>
-          <View style={[styles.modalCard, { maxHeight: '86%' }]}>
+          <View
+            style={[
+              styles.modalCard,
+              { maxHeight: '86%', paddingBottom: Math.max(22, insets.bottom + 16) },
+            ]}
+          >
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>
                 {customerLedger
@@ -2117,7 +2136,16 @@ export default function App() {
       </Modal>
 
       {/* Bottom Tab Bar */}
-      <View style={styles.tabBar}>
+      <View
+        style={[
+          styles.tabBar,
+          {
+            paddingBottom: insets.bottom + 10,
+            paddingLeft: insets.left,
+            paddingRight: insets.right,
+          },
+        ]}
+      >
         <TouchableOpacity style={styles.tabItem} onPress={() => setActiveTab('voice')}>
           <Ionicons
             name={activeTab === 'voice' ? 'mic' : 'mic-outline'}
@@ -2151,7 +2179,15 @@ export default function App() {
           </Text>
         </TouchableOpacity>
       </View>
-    </SafeAreaView>
+    </View>
+  );
+}
+
+export default function App() {
+  return (
+    <SafeAreaProvider initialMetrics={initialWindowMetrics}>
+      <BolKhataScreen />
+    </SafeAreaProvider>
   );
 }
 
@@ -2160,7 +2196,6 @@ const styles = StyleSheet.create({
   header: {
     backgroundColor: '#090D16',
     paddingHorizontal: 20,
-    paddingTop: Platform.OS === 'android' ? 16 : 10,
     paddingBottom: 18,
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -2659,8 +2694,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     borderTopWidth: 1,
     borderTopColor: '#E2E8F0',
-    paddingVertical: 10,
-    paddingBottom: Platform.OS === 'ios' ? 20 : 10,
+    paddingTop: 10,
   },
   tabItem: { flex: 1, alignItems: 'center', gap: 3 },
   tabLabel: { fontSize: 11, fontFamily: 'JakartaMedium', color: '#64748B' },
