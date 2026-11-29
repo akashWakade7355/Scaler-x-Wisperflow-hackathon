@@ -5,6 +5,8 @@ const cors = require("cors");
 const prisma = require("./src/config/prisma");
 const customerRoutes = require("./src/routes/customer.routes");
 const transactionRoutes = require("./src/routes/transaction.routes");
+const voiceRoutes = require("./src/routes/voice.routes");
+const dashboardRoutes = require("./src/routes/dashboard.routes");
 
 const app = express();
 const PORT = process.env.PORT || 5001;
@@ -27,6 +29,8 @@ app.get("/health", async (req, res, next) => {
 
 app.use("/api/customers", customerRoutes);
 app.use("/api/transactions", transactionRoutes);
+app.use("/api/voice", voiceRoutes);
+app.use("/api/dashboard", dashboardRoutes);
 
 app.use((err, req, res, next) => {
   console.error(err);
