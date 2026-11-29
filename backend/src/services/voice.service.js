@@ -8,6 +8,7 @@ const ALLOWED_INTENTS = [
   "RECORD_REPAYMENT",
   "CHECK_BALANCE",
   "TODAY_SUMMARY",
+  "CREATE_CUSTOMER",
   "UNKNOWN",
 ];
 
@@ -19,15 +20,17 @@ Identify one intent from:
 - RECORD_REPAYMENT: Customer paid back money / jama (transactionType = "JAMA"). Examples: "jama kiye", "wapas diye", "paid", "diye", "payment received".
 - CHECK_BALANCE: Asking how much a customer owes (transactionType = null, amount = null). Examples: "kitna udhaar baaki hai", "balance batao", "kitna hisaab hai".
 - TODAY_SUMMARY: Asking for today's overall summary/report (customerName = null, amount = null, transactionType = null). Examples: "aaj ka hisaab", "today's summary".
+- CREATE_CUSTOMER: Adding/creating a new customer account without recording a credit/repayment amount (transactionType = null, amount = null). Examples: "Naya customer Ruben add karo", "Ruben naam ka customer bana do", "Add a new customer named Ruben", "Ruben ka account bana do", "Naya grahak Suresh jodo".
 - UNKNOWN: Unclear or unrelated request.
 
 Strict rules:
-1. NEVER guess or invent missing customer names or missing amounts.
-2. If customerName is missing for ADD_CREDIT, RECORD_REPAYMENT, or CHECK_BALANCE, set customerName = null, needsClarification = true, and provide a short clarificationQuestion.
+1. NEVER guess or invent missing customer names, phone numbers, or missing amounts.
+2. If customerName is missing for ADD_CREDIT, RECORD_REPAYMENT, CHECK_BALANCE, or CREATE_CUSTOMER, set customerName = null, needsClarification = true, and provide a short clarificationQuestion.
 3. If amount is missing or unclear for ADD_CREDIT or RECORD_REPAYMENT, set amount = null, needsClarification = true, and provide a short clarificationQuestion.
-4. For amount, extract digits/decimal only as a string (e.g. "450" or "450.50") without currency symbols.
-5. Extract optional item/reason into description if mentioned (e.g. "Groceries", "cheeni aur chai"), otherwise null.
-6. Return ONLY valid JSON matching the schema.`;
+4. For CREATE_CUSTOMER, extract customerName and optional phone (if spoken), and set amount = null, transactionType = null, description = null.
+5. For amount, extract digits/decimal only as a string (e.g. "450" or "450.50") without currency symbols.
+6. Extract optional item/reason into description if mentioned (e.g. "Groceries", "cheeni aur chai"), otherwise null.
+7. Return ONLY valid JSON matching the schema.`;
 
 const geminiResponseSchema = {
   type: Type.OBJECT,
@@ -37,6 +40,10 @@ const geminiResponseSchema = {
       enum: ALLOWED_INTENTS,
     },
     customerName: {
+      type: Type.STRING,
+      nullable: true,
+    },
+    phone: {
       type: Type.STRING,
       nullable: true,
     },
@@ -64,6 +71,7 @@ const geminiResponseSchema = {
   required: [
     "intent",
     "customerName",
+    "phone",
     "amount",
     "transactionType",
     "description",
@@ -82,6 +90,7 @@ function normalizeNullableString(val) {
 const aiIntentZodSchema = z.object({
   intent: z.enum(ALLOWED_INTENTS),
   customerName: z.unknown().transform(normalizeNullableString),
+  phone: z.unknown().transform(normalizeNullableString),
   amount: z
     .union([z.string(), z.number(), z.null(), z.undefined()])
     .transform((val) => {
@@ -203,6 +212,7 @@ async function parseVoiceCommand(text) {
   let {
     intent,
     customerName,
+    phone,
     amount,
     transactionType,
     description,
@@ -221,6 +231,19 @@ async function parseVoiceCommand(text) {
 
   let customer = null;
   let customerCandidates = null;
+
+  if (intent === "CREATE_CUSTOMER") {
+    description = null;
+    if (!customerName) {
+      needsClarification = true;
+      clarificationQuestion =
+        clarificationQuestion ||
+        "Naye customer ka naam kya hai? Please specify the customer name.";
+    } else {
+      needsClarification = false;
+      clarificationQuestion = null;
+    }
+  }
 
   const requiresCustomer =
     intent === "ADD_CREDIT" ||
@@ -275,10 +298,13 @@ async function parseVoiceCommand(text) {
   }
 
   const requiresConfirmation =
-    (intent === "ADD_CREDIT" || intent === "RECORD_REPAYMENT") &&
-    !needsClarification &&
-    customer !== null &&
-    amount !== null;
+    ((intent === "ADD_CREDIT" || intent === "RECORD_REPAYMENT") &&
+      !needsClarification &&
+      customer !== null &&
+      amount !== null) ||
+    (intent === "CREATE_CUSTOMER" &&
+      !needsClarification &&
+      Boolean(customerName));
 
   const data = {
     intent,
@@ -290,6 +316,11 @@ async function parseVoiceCommand(text) {
     needsClarification,
     clarificationQuestion,
   };
+
+  if (intent === "CREATE_CUSTOMER") {
+    data.customerName = customerName;
+    data.phone = phone;
+  }
 
   if (customerCandidates !== null) {
     data.customerCandidates = customerCandidates;

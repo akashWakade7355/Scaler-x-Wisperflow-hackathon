@@ -76,6 +76,7 @@ export default function App() {
 
   // Voice tab state
   const [voiceText, setVoiceText] = useState('');
+  const [voiceInputKey, setVoiceInputKey] = useState(0);
   const [isProcessingVoice, setIsProcessingVoice] = useState(false);
   const [isSavingTx, setIsSavingTx] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
@@ -398,6 +399,15 @@ export default function App() {
     }
   };
 
+  const clearVoiceInputAfterSuccess = () => {
+    setVoiceText('');
+    setPendingVoice(null);
+    setVoiceError(null);
+    inputRef.current?.clear();
+    inputRef.current?.blur();
+    setVoiceInputKey((prev) => prev + 1);
+  };
+
   // POST /api/transactions only after shopkeeper confirmation (reusing idempotencyKey on retry)
   const handleConfirmEntry = async () => {
     if (!pendingVoice) return;
@@ -421,9 +431,15 @@ export default function App() {
         idempotencyKey,
       });
 
-      await syncAllData();
-      if (selectedLedgerCustomerId === selectedCustomer.id) {
-        await refreshOpenLedger(selectedCustomer.id);
+      clearVoiceInputAfterSuccess();
+
+      try {
+        await syncAllData();
+        if (selectedLedgerCustomerId === selectedCustomer.id) {
+          await refreshOpenLedger(selectedCustomer.id);
+        }
+      } catch {
+        // Post-save refresh failure should not revert input clearing or trigger retry
       }
 
       Speech.speak(
@@ -439,13 +455,56 @@ export default function App() {
           txRes.data.amount
         )} ${txRes.data.type} save ho gaye.`
       );
-      setPendingVoice(null);
-      setVoiceText('');
     } catch (err: any) {
       const msg = err?.message || 'Transaction save nahi ho paya.';
       setVoiceError(msg);
       Alert.alert('Transaction Failed', msg);
-      // Note: pendingVoice and its idempotencyKey are intentionally preserved for safe retry
+      // Note: pendingVoice, voiceText, and idempotencyKey are intentionally preserved for safe retry
+    } finally {
+      setIsSavingTx(false);
+    }
+  };
+
+  // POST /api/customers only after shopkeeper confirms CREATE_CUSTOMER voice command
+  const handleConfirmCreateCustomer = async () => {
+    if (!pendingVoice || pendingVoice.parsed.intent !== 'CREATE_CUSTOMER') return;
+
+    const customerName = pendingVoice.parsed.customerName?.trim();
+    if (!customerName) {
+      Alert.alert('Incomplete Entry', 'Customer ka naam zaroori hai.');
+      return;
+    }
+
+    setIsSavingTx(true);
+    setVoiceError(null);
+
+    try {
+      const createdRes = await customerApi.create({
+        name: customerName,
+        phone: pendingVoice.parsed.phone || null,
+      });
+
+      clearVoiceInputAfterSuccess();
+
+      try {
+        await syncAllData();
+      } catch {
+        // Ignore silent refresh error after customer creation succeeded
+      }
+
+      Speech.speak(
+        `Naya customer ${createdRes.data.name} add ho gaya hai.`,
+        { language: 'hi-IN' }
+      );
+
+      Alert.alert(
+        'Customer Created',
+        `${createdRes.data.name} (#${createdRes.data.id}) add ho gaya.`
+      );
+    } catch (err: any) {
+      const msg = err?.message || 'Customer save nahi ho paya.';
+      setVoiceError(msg);
+      Alert.alert('Customer Creation Failed', msg);
     } finally {
       setIsSavingTx(false);
     }
@@ -525,6 +584,12 @@ export default function App() {
     pendingVoice.selectedCustomer !== null &&
     pendingVoice.parsed.amount !== null &&
     pendingVoice.parsed.transactionType !== null;
+
+  const canConfirmCreateCustomer =
+    pendingVoice !== null &&
+    pendingVoice.parsed.intent === 'CREATE_CUSTOMER' &&
+    !pendingVoice.parsed.needsClarification &&
+    Boolean(pendingVoice.parsed.customerName);
 
   return (
     <SafeAreaView style={styles.container}>
@@ -606,6 +671,7 @@ export default function App() {
 
             <View style={styles.voiceCard}>
               <TextInput
+                key={voiceInputKey}
                 ref={inputRef}
                 style={styles.textInput}
                 placeholder='Bolein: "Amit ke 500 rupaye udhaar mein likh lo..."'
@@ -711,6 +777,7 @@ export default function App() {
             {/* Clarification / Candidate Selection Card */}
             {pendingVoice &&
             !canConfirmPending &&
+            !canConfirmCreateCustomer &&
             !voiceBalanceResult &&
             !voiceSummaryResult ? (
               <View style={styles.confirmCard}>
@@ -762,6 +829,63 @@ export default function App() {
                     <Text style={styles.addCustBtnText}>+ Naya Customer Banayein</Text>
                   </TouchableOpacity>
                 ) : null}
+              </View>
+            ) : null}
+
+            {/* Confirmation Card for CREATE_CUSTOMER */}
+            {canConfirmCreateCustomer && pendingVoice ? (
+              <View style={styles.confirmCard}>
+                <View style={styles.confirmTop}>
+                  <Text style={styles.confirmHeading}>Naya Customer Verify Karein</Text>
+                  <View style={[styles.pillBadge, { backgroundColor: '#EFF6FF' }]}>
+                    <Text style={[styles.pillText, { color: '#2563EB' }]}>
+                      + NEW CUSTOMER
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={styles.detailGrid}>
+                  <View style={styles.detailRow}>
+                    <Text style={styles.detailKey}>Customer Name</Text>
+                    <Text style={styles.detailVal}>
+                      {pendingVoice.parsed.customerName}
+                    </Text>
+                  </View>
+                  <View style={[styles.detailRow, { borderBottomWidth: 0 }]}>
+                    <Text style={styles.detailKey}>Phone</Text>
+                    <Text style={styles.detailVal}>
+                      {pendingVoice.parsed.phone || 'Not provided'}
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={styles.confirmActions}>
+                  <TouchableOpacity
+                    style={styles.undoBtn}
+                    onPress={() => {
+                      setPendingVoice(null);
+                      setVoiceError(null);
+                    }}
+                    disabled={isSavingTx}
+                  >
+                    <Text style={styles.undoBtnText}>Cancel</Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[styles.confirmBtn, isSavingTx && { opacity: 0.7 }]}
+                    onPress={handleConfirmCreateCustomer}
+                    disabled={isSavingTx}
+                  >
+                    {isSavingTx ? (
+                      <ActivityIndicator size="small" color="#FFF" />
+                    ) : (
+                      <Ionicons name="person-add" size={18} color="#FFF" />
+                    )}
+                    <Text style={styles.confirmBtnText}>
+                      {isSavingTx ? 'Creating...' : 'Confirm & Create'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
               </View>
             ) : null}
 

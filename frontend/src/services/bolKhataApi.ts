@@ -7,6 +7,7 @@ export type VoiceIntent =
   | 'RECORD_REPAYMENT'
   | 'CHECK_BALANCE'
   | 'TODAY_SUMMARY'
+  | 'CREATE_CUSTOMER'
   | 'UNKNOWN';
 
 export interface CustomerRecord {
@@ -69,6 +70,8 @@ export interface VoiceParseResult {
     id: number;
     name: string;
   } | null;
+  customerName?: string | null;
+  phone?: string | null;
   customerCandidates?: VoiceCustomerCandidate[];
   amount: string | null;
   transactionType: TransactionType | null;
