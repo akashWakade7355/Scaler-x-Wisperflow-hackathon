@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   StyleSheet,
   Text,
@@ -24,39 +24,41 @@ import {
   PlusJakartaSans_700Bold,
   PlusJakartaSans_800ExtraBold,
 } from '@expo-google-fonts/plus-jakarta-sans';
+import { ApiError } from './src/services/apiClient';
+import {
+  healthApi,
+  customerApi,
+  transactionApi,
+  voiceApi,
+  dashboardApi,
+  CustomerRecord,
+  CustomerBalance,
+  CustomerLedger,
+  DashboardSummary,
+  RecentTransaction,
+  TransactionRecord,
+  TransactionType,
+  VoiceParseResult,
+  VoiceCustomerCandidate,
+} from './src/services/bolKhataApi';
+import {
+  formatINR,
+  formatDateTime,
+  generateIdempotencyKey,
+} from './src/utils/format';
 
-// ⚠️ Physical device par test karte waqt 'localhost' ki jagah apne Mac ka LAN IP daalein (e.g., 'http://192.168.1.12:5001')
-const API_BASE_URL = 'http://localhost:5001';
-
-interface Customer {
-  id: string | number;
-  name: string;
-  tag?: string;
-  phone?: string;
-  balance: number;
-  lastItem?: string;
-  updatedAt?: string;
+interface CustomerWithBalance extends CustomerRecord {
+  balance: CustomerBalance | null;
 }
 
-interface ParsedEntry {
-  customerId?: string | number | null;
-  customer: string;
-  items: string;
-  amount: number;
-  type: 'UDHAAR' | 'JAMA';
-  ignoredNoise?: string;
+interface PendingVoiceState {
+  originalText: string;
+  parsed: VoiceParseResult;
+  selectedCustomer: { id: number; name: string } | null;
+  idempotencyKey: string;
 }
 
-interface TransactionItem {
-  id: string | number;
-  customerName?: string;
-  customer?: { name: string };
-  amount: number;
-  type: 'UDHAAR' | 'JAMA';
-  note?: string;
-  items?: string;
-  createdAt?: string;
-}
+type DashboardFilter = 'RECENT' | 'ALL' | 'UDHAAR' | 'JAMA';
 
 export default function App() {
   const [fontsLoaded] = useFonts({
@@ -69,338 +71,464 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<'voice' | 'customers' | 'dashboard'>('voice');
   const [backendOnline, setBackendOnline] = useState<boolean>(false);
+  const [isSyncing, setIsSyncing] = useState<boolean>(true);
+  const [connectionError, setConnectionError] = useState<string | null>(null);
+
+  // Voice tab state
   const [voiceText, setVoiceText] = useState('');
+  const [isProcessingVoice, setIsProcessingVoice] = useState(false);
+  const [isSavingTx, setIsSavingTx] = useState(false);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [pendingVoice, setPendingVoice] = useState<PendingVoiceState | null>(null);
+  const [voiceBalanceResult, setVoiceBalanceResult] = useState<CustomerBalance | null>(null);
+  const [voiceSummaryResult, setVoiceSummaryResult] = useState<DashboardSummary | null>(null);
+  const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+
+  // Customers state
+  const [customers, setCustomers] = useState<CustomerWithBalance[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
-  const [parsedPreview, setParsedPreview] = useState<ParsedEntry | null>(null);
-  const [isProcessing, setIsProcessing] = useState(false);
-  const [isSaving, setIsSaving] = useState(false);
-  const inputRef = useRef<TextInput>(null);
+  const [isSearchingCustomers, setIsSearchingCustomers] = useState(false);
 
-  // Add Customer Modal States
+  // Add Customer Modal state
   const [isAddModalVisible, setIsAddModalVisible] = useState(false);
+  const [isCreatingCustomer, setIsCreatingCustomer] = useState(false);
   const [newCustName, setNewCustName] = useState('');
-  const [newCustTag, setNewCustTag] = useState('');
   const [newCustPhone, setNewCustPhone] = useState('');
-  const [newCustBalance, setNewCustBalance] = useState('');
+  const [newCustOpeningUdhaar, setNewCustOpeningUdhaar] = useState('');
 
-  // Customers & Dashboard States
-  const [customers, setCustomers] = useState<Customer[]>([
-    {
-      id: 1,
-      name: 'Raju Bhai',
-      tag: 'Dudh Wala',
-      phone: '919876543210',
-      balance: 1250,
-      lastItem: '2kg Cheeni, 1L Fortune Tel',
-      updatedAt: 'Aaj • 11:30 AM',
-    },
-    {
-      id: 2,
-      name: 'Sharma Ji',
-      tag: 'Corner House',
-      phone: '919123456780',
-      balance: 480,
-      lastItem: 'Aashirvaad Atta 5kg',
-      updatedAt: 'Kal • 06:15 PM',
-    },
-  ]);
+  // Customer Ledger Modal state
+  const [selectedLedgerCustomerId, setSelectedLedgerCustomerId] = useState<number | null>(null);
+  const [customerLedger, setCustomerLedger] = useState<CustomerLedger | null>(null);
+  const [isLoadingLedger, setIsLoadingLedger] = useState(false);
+  const [ledgerError, setLedgerError] = useState<string | null>(null);
+  const [showManualTxForm, setShowManualTxForm] = useState(false);
+  const [manualTxType, setManualTxType] = useState<TransactionType>('UDHAAR');
+  const [manualTxAmount, setManualTxAmount] = useState('');
+  const [manualTxDescription, setManualTxDescription] = useState('');
+  const [manualTxIdempotencyKey, setManualTxIdempotencyKey] = useState<string | null>(null);
+  const [isSavingManualTx, setIsSavingManualTx] = useState(false);
 
-  const [dashboardSummary, setDashboardSummary] = useState<{
-    totalUdhaar: number;
-    pendingCustomers: number;
-  } | null>(null);
+  // Dashboard state
+  const [dashboardSummary, setDashboardSummary] = useState<DashboardSummary | null>(null);
+  const [recentTransactions, setRecentTransactions] = useState<RecentTransaction[]>([]);
+  const [filteredTransactions, setFilteredTransactions] = useState<TransactionRecord[]>([]);
+  const [dashboardFilter, setDashboardFilter] = useState<DashboardFilter>('RECENT');
+  const [isLoadingDashboardList, setIsLoadingDashboardList] = useState(false);
 
-  const [recentTransactions, setRecentTransactions] = useState<TransactionItem[]>([]);
+  const loadCustomersWithBalances = useCallback(async (query?: string) => {
+    const custRes = await customerApi.list(query);
+    const list = custRes.data || [];
 
-  // Initial Data Load & Refresh Helper (Rule 6)
-  const syncAllData = async () => {
-    try {
-      const healthRes = await fetch(`${API_BASE_URL}/health`);
-      if (!healthRes.ok) throw new Error('Health check failed');
-      setBackendOnline(true);
-
-      const [custRes, sumRes, txRes] = await Promise.all([
-        fetch(`${API_BASE_URL}/api/customers`),
-        fetch(`${API_BASE_URL}/api/dashboard/summary`),
-        fetch(`${API_BASE_URL}/api/dashboard/recent-transactions`),
-      ]);
-
-      if (custRes.ok) {
-        const custData = await custRes.json();
-        const list = Array.isArray(custData) ? custData : custData.customers || custData.data || [];
-        if (list.length > 0) {
-          setCustomers(
-            list.map((c: any) => ({
-              id: c.id,
-              name: c.name,
-              tag: c.tag || c.address || 'Regular',
-              phone: c.phone || c.mobile || '919876543210',
-              balance: Number(c.balance ?? c.totalUdhaar ?? 0),
-              lastItem: c.lastItem || c.lastNote || 'Synced from Khata',
-              updatedAt: c.updatedAt ? new Date(c.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Synced',
-            }))
-          );
+    const enriched = await Promise.all(
+      list.map(async (cust) => {
+        try {
+          const balRes = await customerApi.getBalance(cust.id);
+          return { ...cust, balance: balRes.data };
+        } catch {
+          return { ...cust, balance: null };
         }
-      }
+      })
+    );
 
-      if (sumRes.ok) {
-        const sumData = await sumRes.json();
-        const summary = sumData.summary || sumData;
-        setDashboardSummary({
-          totalUdhaar: Number(summary.totalUdhaar ?? summary.totalPending ?? 0),
-          pendingCustomers: Number(summary.pendingCustomers ?? summary.customerCount ?? 0),
-        });
-      }
+    setCustomers(enriched);
+  }, []);
 
-      if (txRes.ok) {
-        const txData = await txRes.json();
-        const txs = Array.isArray(txData) ? txData : txData.transactions || txData.data || [];
-        setRecentTransactions(txs);
+  const loadDashboardTransactions = useCallback(async (filter: DashboardFilter) => {
+    setIsLoadingDashboardList(true);
+    try {
+      if (filter === 'RECENT') {
+        const res = await dashboardApi.getRecentTransactions();
+        setRecentTransactions(res.data || []);
+      } else {
+        const res = await transactionApi.list(
+          filter === 'ALL' ? undefined : { type: filter }
+        );
+        setFilteredTransactions(res.data || []);
       }
-    } catch {
-      setBackendOnline(false);
+    } finally {
+      setIsLoadingDashboardList(false);
+    }
+  }, []);
+
+  const syncAllData = useCallback(
+    async (overrideSearch?: string) => {
+      setIsSyncing(true);
+      try {
+        await healthApi.check();
+        setBackendOnline(true);
+        setConnectionError(null);
+
+        const activeSearch = overrideSearch !== undefined ? overrideSearch : searchQuery;
+        const [summaryRes] = await Promise.all([
+          dashboardApi.getSummary(),
+          loadCustomersWithBalances(activeSearch),
+          loadDashboardTransactions(dashboardFilter),
+        ]);
+
+        setDashboardSummary(summaryRes.data);
+      } catch (err: any) {
+        setBackendOnline(false);
+        setConnectionError(
+          err instanceof ApiError
+            ? err.message
+            : 'Unable to reach Bol-Khata backend.'
+        );
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [searchQuery, dashboardFilter, loadCustomersWithBalances, loadDashboardTransactions]
+  );
+
+  useEffect(() => {
+    syncAllData('');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Backend search for customers
+  useEffect(() => {
+    if (!backendOnline) return;
+    const timer = setTimeout(async () => {
+      setIsSearchingCustomers(true);
+      try {
+        await loadCustomersWithBalances(searchQuery);
+      } catch (err: any) {
+        if (err instanceof ApiError && err.status === 0) {
+          setBackendOnline(false);
+          setConnectionError(err.message);
+        }
+      } finally {
+        setIsSearchingCustomers(false);
+      }
+    }, 250);
+
+    return () => clearTimeout(timer);
+  }, [searchQuery, backendOnline, loadCustomersWithBalances]);
+
+  // Reload transactions when dashboard filter changes
+  const handleSelectDashboardFilter = async (filter: DashboardFilter) => {
+    setDashboardFilter(filter);
+    if (!backendOnline) return;
+    try {
+      await loadDashboardTransactions(filter);
+    } catch (err: any) {
+      Alert.alert('Error', err?.message || 'Transactions load nahi ho payi.');
     }
   };
 
-  useEffect(() => {
-    syncAllData();
-  }, []);
+  // Open customer ledger modal
+  const openCustomerLedger = async (customerId: number) => {
+    setSelectedLedgerCustomerId(customerId);
+    setCustomerLedger(null);
+    setLedgerError(null);
+    setShowManualTxForm(false);
+    setManualTxAmount('');
+    setManualTxDescription('');
+    setManualTxIdempotencyKey(null);
+    setIsLoadingLedger(true);
 
-  if (!fontsLoaded) return null;
+    try {
+      const [, ledgerRes] = await Promise.all([
+        customerApi.getById(customerId),
+        customerApi.getLedger(customerId),
+      ]);
+      setCustomerLedger(ledgerRes.data);
+    } catch (err: any) {
+      setLedgerError(err?.message || 'Customer ledger load nahi ho paya.');
+    } finally {
+      setIsLoadingLedger(false);
+    }
+  };
 
-  const computedUdhaar = customers.reduce((sum, c) => sum + (c.balance > 0 ? c.balance : 0), 0);
-  const computedPending = customers.filter((c) => c.balance > 0).length;
-
-  const totalUdhaar =
-    backendOnline && dashboardSummary ? dashboardSummary.totalUdhaar : computedUdhaar;
-  const pendingCount =
-    backendOnline && dashboardSummary ? dashboardSummary.pendingCustomers : computedPending;
-
-  const filteredCustomers = customers.filter(
-    (c) =>
-      c.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (c.tag || '').toLowerCase().includes(searchQuery.toLowerCase())
-  );
+  const refreshOpenLedger = async (customerId: number) => {
+    try {
+      const ledgerRes = await customerApi.getLedger(customerId);
+      setCustomerLedger(ledgerRes.data);
+    } catch {
+      // Ignore silent refresh errors when closing
+    }
+  };
 
   // POST /api/customers
   const handleAddCustomer = async () => {
-    if (!newCustName.trim()) {
+    const trimmedName = newCustName.trim();
+    if (!trimmedName) {
       Alert.alert('Naam Zaroori Hai', 'Kripya customer ka naam likhein.');
       return;
     }
 
-    const formattedPhone = newCustPhone.trim()
-      ? newCustPhone.trim().startsWith('91')
-        ? newCustPhone.trim()
-        : `91${newCustPhone.trim().replace(/\D/g, '')}`
-      : '919876543210';
+    const trimmedPhone = newCustPhone.trim();
+    const openingAmount = newCustOpeningUdhaar.trim();
 
-    const openingAmt = parseInt(newCustBalance.replace(/\D/g, ''), 10) || 0;
-
-    try {
-      const res = await fetch(`${API_BASE_URL}/api/customers`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: newCustName.trim(),
-          phone: formattedPhone,
-          tag: newCustTag.trim() || 'Regular',
-          balance: openingAmt,
-        }),
-      });
-
-      if (res.ok) {
-        await syncAllData();
-      } else {
-        throw new Error('Offline fallback');
-      }
-    } catch {
-      const localCustomer: Customer = {
-        id: Date.now(),
-        name: newCustName.trim(),
-        tag: newCustTag.trim() || 'Regular',
-        phone: formattedPhone,
-        balance: openingAmt,
-        lastItem: openingAmt > 0 ? `Opening Udhaar ₹${openingAmt}` : 'Naya Khata',
-        updatedAt: 'Abhi',
-      };
-      setCustomers((prev) => [localCustomer, ...prev]);
+    if (openingAmount && (!/^\d+(?:\.\d{1,2})?$/.test(openingAmount) || Number(openingAmount) <= 0)) {
+      Alert.alert('Invalid Amount', 'Opening udhaar positive number hona chahiye.');
+      return;
     }
 
-    setNewCustName('');
-    setNewCustTag('');
-    setNewCustPhone('');
-    setNewCustBalance('');
-    setIsAddModalVisible(false);
-    Alert.alert('Customer Added ✓', 'Customer khata successfully save ho gaya.');
-  };
-
-  // POST /api/voice/parse (Rule 3: Only interprets, never saves directly)
-  const handleAnalyzeVoice = async (rawText: string) => {
-    if (!rawText.trim()) return;
-    setIsProcessing(true);
-
+    setIsCreatingCustomer(true);
     try {
-      const res = await fetch(`${API_BASE_URL}/api/voice/parse`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: rawText.trim() }),
+      const createdRes = await customerApi.create({
+        name: trimmedName,
+        phone: trimmedPhone || null,
       });
 
-      if (res.ok) {
-        const rawJson = await res.json();
-        const data = rawJson.parsed || rawJson.data || rawJson;
-        const parsedType: 'UDHAAR' | 'JAMA' =
-          String(data.type || 'UDHAAR').toUpperCase() === 'JAMA' ? 'JAMA' : 'UDHAAR';
-
-        const custName = data.customerName || data.customer || 'Raju Bhai';
-        const matched = customers.find(
-          (c) => c.name.toLowerCase() === String(custName).toLowerCase()
-        );
-
-        setParsedPreview({
-          customerId: data.customerId || matched?.id || null,
-          customer: custName,
-          items: data.note || data.items || data.description || rawText.trim(),
-          amount: Number(data.amount || 0),
-          type: parsedType,
-          ignoredNoise: data.ignoredNoise || undefined,
+      if (openingAmount && createdRes.data?.id) {
+        await transactionApi.create({
+          customerId: createdRes.data.id,
+          type: 'UDHAAR',
+          amount: openingAmount,
+          description: 'Opening balance',
+          idempotencyKey: generateIdempotencyKey(),
         });
-      } else {
-        throw new Error('Backend parse error');
       }
-    } catch {
-      // Local fallback if backend server is unreachable
-      const lower = rawText.toLowerCase();
-      const amountMatch = rawText.match(/\d+/);
-      const amount = amountMatch ? parseInt(amountMatch[0], 10) : 250;
-      const isJama =
-        lower.includes('jama') || lower.includes('de diye') || lower.includes('chukta');
-      const matched = customers.find((c) =>
-        lower.includes(c.name.split(' ')[0].toLowerCase())
-      );
 
-      setParsedPreview({
-        customerId: matched?.id || null,
-        customer: matched ? matched.name : 'Raju Bhai',
-        items: rawText.trim(),
-        amount,
-        type: isJama ? 'JAMA' : 'UDHAAR',
-        ignoredNoise:
-          lower.includes('maggi') || lower.includes('chotu')
-            ? 'Background noise filtered'
-            : undefined,
-      });
+      await syncAllData();
+      setNewCustName('');
+      setNewCustPhone('');
+      setNewCustOpeningUdhaar('');
+      setIsAddModalVisible(false);
+      Alert.alert('Customer Added', `${createdRes.data.name} (#${createdRes.data.id}) save ho gaya.`);
+    } catch (err: any) {
+      Alert.alert('Error', err?.message || 'Customer save nahi ho paya.');
     } finally {
-      setIsProcessing(false);
-      setVoiceText('');
+      setIsCreatingCustomer(false);
     }
   };
 
-  // Rule 4 & 6: Confirm before POST /api/transactions + refresh dashboard & customer balance
-  const handleConfirmEntry = async () => {
-    if (!parsedPreview) return;
-    setIsSaving(true);
-
+  // Fetch PostgreSQL balance for CHECK_BALANCE intent
+  const fetchAndSpeakBalance = async (customerId: number) => {
     try {
-      let targetCustomerId = parsedPreview.customerId;
-
-      // Agar customer DB mein nahi hai toh pehle POST /api/customers se create karo
-      if (!targetCustomerId && backendOnline) {
-        const createRes = await fetch(`${API_BASE_URL}/api/customers`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            name: parsedPreview.customer,
-            phone: '919876543210',
-          }),
-        });
-        if (createRes.ok) {
-          const created = await createRes.json();
-          targetCustomerId = created.id || created.customer?.id || created.data?.id;
-        }
-      }
-
-      if (backendOnline && targetCustomerId) {
-        const txRes = await fetch(`${API_BASE_URL}/api/transactions`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            customerId: Number(targetCustomerId) || targetCustomerId,
-            amount: parsedPreview.amount,
-            type: parsedPreview.type,
-            note: parsedPreview.items,
-          }),
-        });
-
-        if (!txRes.ok) throw new Error('Transaction API failed');
-        await syncAllData(); // Rule 6: Refresh dashboard, balance & ledger
-      } else {
-        throw new Error('Local state update');
-      }
-    } catch {
-      // Local update fallback
-      setCustomers((prev) => {
-        const idx = prev.findIndex(
-          (c) => c.name.toLowerCase() === parsedPreview.customer.toLowerCase()
-        );
-        const delta =
-          parsedPreview.type === 'UDHAAR' ? parsedPreview.amount : -parsedPreview.amount;
-
-        if (idx > -1) {
-          const updated = [...prev];
-          updated[idx] = {
-            ...updated[idx],
-            balance: Math.max(0, updated[idx].balance + delta),
-            lastItem: `${parsedPreview.type === 'UDHAAR' ? '+' : '-'}₹${parsedPreview.amount} • ${parsedPreview.items}`,
-            updatedAt: 'Abhi',
-          };
-          return updated;
-        }
-        return [
-          {
-            id: Date.now(),
-            name: parsedPreview.customer,
-            tag: 'Naya Khata',
-            phone: '919876543210',
-            balance: Math.max(0, delta),
-            lastItem: parsedPreview.items,
-            updatedAt: 'Abhi',
-          },
-          ...prev,
-        ];
-      });
-    } finally {
-      setIsSaving(false);
-      // Expo Speech TTS Confirmation
+      const balRes = await customerApi.getBalance(customerId);
+      setVoiceBalanceResult(balRes.data);
+      setVoiceSummaryResult(null);
       Speech.speak(
-        `${parsedPreview.customer} ke ${parsedPreview.amount} rupaye ${
-          parsedPreview.type === 'UDHAAR' ? 'udhaar' : 'jama'
+        `${balRes.data.name} ka kul baki udhaar ${balRes.data.outstandingBalance} rupaye hai.`,
+        { language: 'hi-IN' }
+      );
+    } catch (err: any) {
+      setVoiceError(err?.message || 'Balance fetch nahi ho paya.');
+    }
+  };
+
+  // Fetch PostgreSQL summary for TODAY_SUMMARY intent
+  const fetchAndSpeakSummary = async () => {
+    try {
+      const sumRes = await dashboardApi.getSummary();
+      setVoiceSummaryResult(sumRes.data);
+      setDashboardSummary(sumRes.data);
+      setVoiceBalanceResult(null);
+      Speech.speak(
+        `Aaj ka udhaar ${sumRes.data.todayUdhaar} rupaye, jama ${sumRes.data.todayJama} rupaye, aur kul baki ${sumRes.data.totalOutstanding} rupaye hai.`,
+        { language: 'hi-IN' }
+      );
+    } catch (err: any) {
+      setVoiceError(err?.message || 'Dashboard summary fetch nahi ho paya.');
+    }
+  };
+
+  // POST /api/voice/parse (Only interprets; never saves transactions directly)
+  const handleAnalyzeVoice = async (rawText: string) => {
+    const trimmed = rawText.trim();
+    if (!trimmed) return;
+
+    setIsProcessingVoice(true);
+    setVoiceError(null);
+    setPendingVoice(null);
+    setVoiceBalanceResult(null);
+    setVoiceSummaryResult(null);
+
+    try {
+      const res = await voiceApi.parse(trimmed);
+      const parsed = res.data;
+
+      setPendingVoice({
+        originalText: trimmed,
+        parsed,
+        selectedCustomer: parsed.customer,
+        idempotencyKey: generateIdempotencyKey(),
+      });
+
+      if (parsed.intent === 'CHECK_BALANCE' && parsed.customer && !parsed.needsClarification) {
+        await fetchAndSpeakBalance(parsed.customer.id);
+      } else if (parsed.intent === 'TODAY_SUMMARY') {
+        await fetchAndSpeakSummary();
+      } else if (parsed.needsClarification && parsed.clarificationQuestion) {
+        Speech.speak(parsed.clarificationQuestion, { language: 'hi-IN' });
+      }
+    } catch (err: any) {
+      setVoiceError(err?.message || 'Voice command parse nahi ho paya.');
+    } finally {
+      setIsProcessingVoice(false);
+    }
+  };
+
+  // Candidate selection for duplicate customer names
+  const handleSelectCandidate = async (candidate: VoiceCustomerCandidate) => {
+    if (!pendingVoice) return;
+
+    const updatedParsed: VoiceParseResult = {
+      ...pendingVoice.parsed,
+      customer: { id: candidate.id, name: candidate.name },
+      needsClarification:
+        (pendingVoice.parsed.intent === 'ADD_CREDIT' ||
+          pendingVoice.parsed.intent === 'RECORD_REPAYMENT') &&
+        !pendingVoice.parsed.amount,
+      clarificationQuestion:
+        (pendingVoice.parsed.intent === 'ADD_CREDIT' ||
+          pendingVoice.parsed.intent === 'RECORD_REPAYMENT') &&
+        !pendingVoice.parsed.amount
+          ? 'Amount missing hai. Kripya amount batayein.'
+          : null,
+    };
+
+    updatedParsed.requiresConfirmation =
+      (updatedParsed.intent === 'ADD_CREDIT' ||
+        updatedParsed.intent === 'RECORD_REPAYMENT') &&
+      !updatedParsed.needsClarification &&
+      updatedParsed.amount !== null;
+
+    setPendingVoice({
+      ...pendingVoice,
+      parsed: updatedParsed,
+      selectedCustomer: { id: candidate.id, name: candidate.name },
+    });
+
+    if (updatedParsed.intent === 'CHECK_BALANCE') {
+      await fetchAndSpeakBalance(candidate.id);
+    }
+  };
+
+  // POST /api/transactions only after shopkeeper confirmation (reusing idempotencyKey on retry)
+  const handleConfirmEntry = async () => {
+    if (!pendingVoice) return;
+
+    const { parsed, selectedCustomer, originalText, idempotencyKey } = pendingVoice;
+    if (!selectedCustomer || !parsed.amount || !parsed.transactionType) {
+      Alert.alert('Incomplete Entry', 'Customer aur valid amount zaroori hai.');
+      return;
+    }
+
+    setIsSavingTx(true);
+    setVoiceError(null);
+
+    try {
+      const txRes = await transactionApi.create({
+        customerId: selectedCustomer.id,
+        type: parsed.transactionType,
+        amount: parsed.amount,
+        description: parsed.description,
+        originalText,
+        idempotencyKey,
+      });
+
+      await syncAllData();
+      if (selectedLedgerCustomerId === selectedCustomer.id) {
+        await refreshOpenLedger(selectedCustomer.id);
+      }
+
+      Speech.speak(
+        `${selectedCustomer.name} ke ${txRes.data.amount} rupaye ${
+          txRes.data.type === 'UDHAAR' ? 'udhaar' : 'jama'
         } likh liye gaye hain.`,
         { language: 'hi-IN' }
       );
-      Alert.alert('Saved ✓', `${parsedPreview.customer} ka khata update ho gaya.`);
-      setParsedPreview(null);
+
+      Alert.alert(
+        'Saved',
+        `${selectedCustomer.name} (#${selectedCustomer.id}) ke ₹${formatINR(
+          txRes.data.amount
+        )} ${txRes.data.type} save ho gaye.`
+      );
+      setPendingVoice(null);
+      setVoiceText('');
+    } catch (err: any) {
+      const msg = err?.message || 'Transaction save nahi ho paya.';
+      setVoiceError(msg);
+      Alert.alert('Transaction Failed', msg);
+      // Note: pendingVoice and its idempotencyKey are intentionally preserved for safe retry
+    } finally {
+      setIsSavingTx(false);
     }
   };
 
-  const sendWhatsAppReminder = (customer: Customer) => {
-    const msg = `Namaste ${customer.name}, aapka ₹${customer.balance} udhaar baki hai (${customer.lastItem || 'Kirana Khata'}). Kripya UPI se payment kar dein: upi://pay?pa=kiranastore@upi&pn=BolKhata&am=${customer.balance}`;
-    const url = `https://wa.me/${customer.phone || '919876543210'}?text=${encodeURIComponent(msg)}`;
+  // Manual transaction inside Customer Ledger modal (reuses idempotencyKey on retry)
+  const handleSaveManualTransaction = async () => {
+    if (!selectedLedgerCustomerId) return;
+    const trimmedAmt = manualTxAmount.trim();
+    if (!/^\d+(?:\.\d{1,2})?$/.test(trimmedAmt) || Number(trimmedAmt) <= 0) {
+      Alert.alert('Invalid Amount', 'Kripya 0 se zyada valid amount daalein.');
+      return;
+    }
+
+    const keyToUse = manualTxIdempotencyKey || generateIdempotencyKey();
+    if (!manualTxIdempotencyKey) {
+      setManualTxIdempotencyKey(keyToUse);
+    }
+
+    setIsSavingManualTx(true);
+    try {
+      await transactionApi.create({
+        customerId: selectedLedgerCustomerId,
+        type: manualTxType,
+        amount: trimmedAmt,
+        description: manualTxDescription.trim() || null,
+        idempotencyKey: keyToUse,
+      });
+
+      await Promise.all([refreshOpenLedger(selectedLedgerCustomerId), syncAllData()]);
+      setManualTxAmount('');
+      setManualTxDescription('');
+      setManualTxIdempotencyKey(null);
+      setShowManualTxForm(false);
+      Alert.alert('Saved', 'Transaction successfully record ho gaya.');
+    } catch (err: any) {
+      Alert.alert('Transaction Rejected', err?.message || 'Transaction save nahi ho paya.');
+    } finally {
+      setIsSavingManualTx(false);
+    }
+  };
+
+  const sendWhatsAppReminder = (customer: CustomerWithBalance) => {
+    const outstanding = Number(customer.balance?.outstandingBalance || 0);
+    const msg = `Namaste ${customer.name}, aapka ₹${formatINR(
+      outstanding
+    )} udhaar baki hai. Kripya UPI se payment kar dein: upi://pay?pa=kiranastore@upi&pn=BolKhata&am=${outstanding.toFixed(
+      2
+    )}`;
+    const phoneDigits = (customer.phone || '').replace(/\D/g, '');
+    const waTarget = phoneDigits.length === 10 ? `91${phoneDigits}` : phoneDigits;
+    const url = waTarget
+      ? `https://wa.me/${waTarget}?text=${encodeURIComponent(msg)}`
+      : `https://wa.me/?text=${encodeURIComponent(msg)}`;
     Linking.openURL(url).catch(() => Alert.alert('Error', 'WhatsApp open nahi ho paya'));
   };
 
   const getInitials = (name: string) =>
     name
       .split(' ')
+      .filter(Boolean)
       .map((n) => n[0])
       .join('')
       .slice(0, 2)
-      .toUpperCase();
+      .toUpperCase() || '?';
+
+  if (!fontsLoaded) return null;
+
+  const pendingCustomersCount = customers.filter(
+    (c) => Number(c.balance?.outstandingBalance || 0) > 0
+  ).length;
+
+  const canConfirmPending =
+    pendingVoice !== null &&
+    (pendingVoice.parsed.intent === 'ADD_CREDIT' ||
+      pendingVoice.parsed.intent === 'RECORD_REPAYMENT') &&
+    pendingVoice.selectedCustomer !== null &&
+    pendingVoice.parsed.amount !== null &&
+    pendingVoice.parsed.transactionType !== null;
 
   return (
     <SafeAreaView style={styles.container}>
-      <StatusBar barStyle="light-content" backgroundColor="#090D16" />
+      <StatusBar barStyle="light-content" />
 
       {/* Header */}
       <View style={styles.header}>
@@ -415,14 +543,20 @@ export default function App() {
           <Text style={styles.headerSub}>Smart Voice Ledger • Gemini + PostgreSQL</Text>
         </View>
 
-        <TouchableOpacity style={styles.liveStatus} onPress={syncAllData}>
-          <View
-            style={[
-              styles.greenDot,
-              { backgroundColor: backendOnline ? '#22C55E' : '#F59E0B' },
-            ]}
-          />
-          <Text style={styles.liveText}>{backendOnline ? 'API Live' : 'Demo Mode'}</Text>
+        <TouchableOpacity style={styles.liveStatus} onPress={() => syncAllData()}>
+          {isSyncing ? (
+            <ActivityIndicator size="small" color="#38BDF8" />
+          ) : (
+            <View
+              style={[
+                styles.greenDot,
+                { backgroundColor: backendOnline ? '#22C55E' : '#EF4444' },
+              ]}
+            />
+          )}
+          <Text style={styles.liveText}>
+            {isSyncing ? 'Syncing' : backendOnline ? 'API Live' : 'Offline'}
+          </Text>
         </TouchableOpacity>
       </View>
 
@@ -430,13 +564,29 @@ export default function App() {
       <View style={styles.heroCard}>
         <View style={styles.heroLeft}>
           <Text style={styles.heroLabel}>TOTAL MARKET UDHAAR</Text>
-          <Text style={styles.heroAmount}>₹{totalUdhaar.toLocaleString('en-IN')}</Text>
-          <Text style={styles.heroFootnote}>{pendingCount} customers se lena baki hai</Text>
+          <Text style={styles.heroAmount}>
+            ₹{dashboardSummary ? formatINR(dashboardSummary.totalOutstanding) : '0.00'}
+          </Text>
+          <Text style={styles.heroFootnote}>
+            {backendOnline
+              ? `${pendingCustomersCount} pending • ${dashboardSummary?.totalCustomers ?? customers.length} total customers`
+              : 'Backend offline — tap API status to retry'}
+          </Text>
         </View>
         <View style={styles.heroIconBox}>
           <Ionicons name="wallet-outline" size={28} color="#38BDF8" />
         </View>
       </View>
+
+      {connectionError ? (
+        <View style={styles.errorBanner}>
+          <Ionicons name="warning-outline" size={16} color="#B91C1C" />
+          <Text style={styles.errorBannerText}>{connectionError}</Text>
+          <TouchableOpacity onPress={() => syncAllData()}>
+            <Text style={styles.retryLink}>Retry</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
 
       <ScrollView
         style={styles.body}
@@ -451,14 +601,14 @@ export default function App() {
               <Text style={styles.graceBadge}>Gemini AI Parser</Text>
             </View>
             <Text style={styles.helperText}>
-              Box par tap karein aur Wispr Flow mic se Hinglish mein bolein:
+              Box par tap karein aur Wispr Flow mic se Hindi/Hinglish/English mein bolein:
             </Text>
 
             <View style={styles.voiceCard}>
               <TextInput
                 ref={inputRef}
                 style={styles.textInput}
-                placeholder='Bolein: "Amit ke 450 rupaye udhaar mein likh lo..."'
+                placeholder='Bolein: "Amit ke 500 rupaye udhaar mein likh lo..."'
                 placeholderTextColor="#94A3B8"
                 multiline
                 value={voiceText}
@@ -470,58 +620,153 @@ export default function App() {
                   style={styles.clearBtn}
                   onPress={() => {
                     setVoiceText('');
-                    setParsedPreview(null);
+                    setPendingVoice(null);
+                    setVoiceError(null);
+                    setVoiceBalanceResult(null);
+                    setVoiceSummaryResult(null);
                   }}
                 >
                   <Text style={styles.clearBtnText}>Clear</Text>
                 </TouchableOpacity>
 
                 <TouchableOpacity
-                  style={[styles.primaryBtn, (!voiceText.trim() || isProcessing) && { opacity: 0.6 }]}
+                  style={[
+                    styles.primaryBtn,
+                    (!voiceText.trim() || isProcessingVoice) && { opacity: 0.6 },
+                  ]}
                   onPress={() => handleAnalyzeVoice(voiceText)}
-                  disabled={!voiceText.trim() || isProcessing}
+                  disabled={!voiceText.trim() || isProcessingVoice}
                 >
-                  {isProcessing ? (
+                  {isProcessingVoice ? (
                     <ActivityIndicator size="small" color="#FFF" />
                   ) : (
                     <Ionicons name="sparkles" size={16} color="#FFF" />
                   )}
                   <Text style={styles.primaryBtnText}>
-                    {isProcessing ? 'Samajh raha hai...' : 'Hisaab Nikalo'}
+                    {isProcessingVoice ? 'Samajh raha hai...' : 'Hisaab Nikalo'}
                   </Text>
                 </TouchableOpacity>
               </View>
             </View>
 
-            {/* Sample Demo Chips */}
+            {/* Instant Test Prompts */}
             <Text style={styles.chipLabel}>INSTANT TEST PROMPTS</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipScroll}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={styles.chipScroll}
+            >
               <TouchableOpacity
                 style={styles.chip}
-                onPress={() => handleAnalyzeVoice('Amit ke 450 rupaye udhaar mein likh lo')}
+                onPress={() => {
+                  const sample = 'Amit ke 500 rupaye udhaar mein likh lo';
+                  setVoiceText(sample);
+                  handleAnalyzeVoice(sample);
+                }}
               >
-                <Text style={styles.chipText}>+ ₹450 Udhaar</Text>
+                <Text style={styles.chipText}>+ ₹500 Amit Udhaar</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
                 style={styles.chip}
-                onPress={() =>
-                  handleAnalyzeVoice('Sharma ji ke 200 doodh ke likho arey chotu 10 wali maggi dena')
-                }
+                onPress={() => {
+                  const sample = 'Amit ne 200 rupaye jama kiye';
+                  setVoiceText(sample);
+                  handleAnalyzeVoice(sample);
+                }}
               >
-                <Text style={styles.chipText}>🔇 Noisy Store Filter</Text>
+                <Text style={styles.chipText}>✓ ₹200 Amit Jama</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
                 style={styles.chip}
-                onPress={() => handleAnalyzeVoice('Raju bhai ne 500 jama kar diye')}
+                onPress={() => {
+                  const sample = 'Amit ka kitna udhaar baaki hai?';
+                  setVoiceText(sample);
+                  handleAnalyzeVoice(sample);
+                }}
               >
-                <Text style={styles.chipText}>✓ ₹500 Jama</Text>
+                <Text style={styles.chipText}>? Amit Balance</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.chip}
+                onPress={() => {
+                  const sample = 'Aaj ka hisaab batao';
+                  setVoiceText(sample);
+                  handleAnalyzeVoice(sample);
+                }}
+              >
+                <Text style={styles.chipText}>Aaj Ka Summary</Text>
               </TouchableOpacity>
             </ScrollView>
 
-            {/* Confirmation Card (Rule 4) */}
-            {parsedPreview && (
+            {voiceError ? (
+              <View style={styles.voiceErrorCard}>
+                <Ionicons name="alert-circle" size={18} color="#DC2626" />
+                <Text style={styles.voiceErrorText}>{voiceError}</Text>
+              </View>
+            ) : null}
+
+            {/* Clarification / Candidate Selection Card */}
+            {pendingVoice &&
+            !canConfirmPending &&
+            !voiceBalanceResult &&
+            !voiceSummaryResult ? (
+              <View style={styles.confirmCard}>
+                <View style={styles.confirmTop}>
+                  <Text style={styles.confirmHeading}>Clarification Zaroori Hai</Text>
+                  <View style={[styles.pillBadge, { backgroundColor: '#FEF3C7' }]}>
+                    <Text style={[styles.pillText, { color: '#B45309' }]}>
+                      {pendingVoice.parsed.intent}
+                    </Text>
+                  </View>
+                </View>
+
+                <Text style={styles.clarificationText}>
+                  {pendingVoice.parsed.clarificationQuestion ||
+                    'Kripya command clearly dobara bolein.'}
+                </Text>
+
+                {pendingVoice.parsed.customerCandidates &&
+                pendingVoice.parsed.customerCandidates.length > 0 ? (
+                  <View style={styles.candidateList}>
+                    <Text style={styles.candidateTitle}>Customer Select Karein:</Text>
+                    {pendingVoice.parsed.customerCandidates.map((cand) => (
+                      <TouchableOpacity
+                        key={cand.id}
+                        style={styles.candidateBtn}
+                        onPress={() => handleSelectCandidate(cand)}
+                      >
+                        <View>
+                          <Text style={styles.candidateName}>
+                            #{cand.id} • {cand.name}
+                          </Text>
+                          <Text style={styles.candidatePhone}>
+                            {cand.phone || 'No phone saved'}
+                          </Text>
+                        </View>
+                        <Ionicons name="chevron-forward" size={18} color="#2563EB" />
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                ) : null}
+
+                {pendingVoice.parsed.customerCandidates &&
+                pendingVoice.parsed.customerCandidates.length === 0 ? (
+                  <TouchableOpacity
+                    style={[styles.addCustBtn, { marginTop: 12, alignSelf: 'flex-start' }]}
+                    onPress={() => setIsAddModalVisible(true)}
+                  >
+                    <Ionicons name="person-add" size={15} color="#FFF" />
+                    <Text style={styles.addCustBtnText}>+ Naya Customer Banayein</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+            ) : null}
+
+            {/* Confirmation Card for ADD_CREDIT & RECORD_REPAYMENT */}
+            {canConfirmPending && pendingVoice ? (
               <View style={styles.confirmCard}>
                 <View style={styles.confirmTop}>
                   <Text style={styles.confirmHeading}>Entry Verify Karein</Text>
@@ -530,43 +775,48 @@ export default function App() {
                       styles.pillBadge,
                       {
                         backgroundColor:
-                          parsedPreview.type === 'UDHAAR' ? '#FEF2F2' : '#F0FDF4',
+                          pendingVoice.parsed.transactionType === 'UDHAAR'
+                            ? '#FEF2F2'
+                            : '#F0FDF4',
                       },
                     ]}
                   >
                     <Text
                       style={[
                         styles.pillText,
-                        { color: parsedPreview.type === 'UDHAAR' ? '#DC2626' : '#16A34A' },
+                        {
+                          color:
+                            pendingVoice.parsed.transactionType === 'UDHAAR'
+                              ? '#DC2626'
+                              : '#16A34A',
+                        },
                       ]}
                     >
-                      {parsedPreview.type === 'UDHAAR' ? '+ UDHAAR' : '- JAMA'}
+                      {pendingVoice.parsed.transactionType === 'UDHAAR'
+                        ? '+ UDHAAR'
+                        : '- JAMA'}
                     </Text>
                   </View>
                 </View>
 
-                {parsedPreview.ignoredNoise ? (
-                  <View style={styles.noiseAlert}>
-                    <Ionicons name="shield-checkmark" size={15} color="#B45309" />
-                    <Text style={styles.noiseAlertText}>{parsedPreview.ignoredNoise}</Text>
-                  </View>
-                ) : null}
-
                 <View style={styles.detailGrid}>
                   <View style={styles.detailRow}>
                     <Text style={styles.detailKey}>Customer</Text>
-                    <Text style={styles.detailVal}>{parsedPreview.customer}</Text>
+                    <Text style={styles.detailVal}>
+                      #{pendingVoice.selectedCustomer?.id} •{' '}
+                      {pendingVoice.selectedCustomer?.name}
+                    </Text>
                   </View>
                   <View style={styles.detailRow}>
                     <Text style={styles.detailKey}>Amount</Text>
                     <Text style={[styles.detailVal, styles.amountHighlight]}>
-                      ₹{parsedPreview.amount}
+                      ₹{formatINR(pendingVoice.parsed.amount)}
                     </Text>
                   </View>
                   <View style={[styles.detailRow, { borderBottomWidth: 0 }]}>
-                    <Text style={styles.detailKey}>Samaan / Note</Text>
+                    <Text style={styles.detailKey}>Note / Command</Text>
                     <Text style={[styles.detailVal, { maxWidth: '62%' }]} numberOfLines={2}>
-                      {parsedPreview.items}
+                      {pendingVoice.parsed.description || pendingVoice.originalText}
                     </Text>
                   </View>
                 </View>
@@ -574,32 +824,121 @@ export default function App() {
                 <View style={styles.confirmActions}>
                   <TouchableOpacity
                     style={styles.undoBtn}
-                    onPress={() => setParsedPreview(null)}
-                    disabled={isSaving}
+                    onPress={() => {
+                      setPendingVoice(null);
+                      setVoiceError(null);
+                    }}
+                    disabled={isSavingTx}
                   >
-                    <Text style={styles.undoBtnText}>Undo</Text>
+                    <Text style={styles.undoBtnText}>Cancel</Text>
                   </TouchableOpacity>
 
                   <TouchableOpacity
-                    style={styles.confirmBtn}
+                    style={[styles.confirmBtn, isSavingTx && { opacity: 0.7 }]}
                     onPress={handleConfirmEntry}
-                    disabled={isSaving}
+                    disabled={isSavingTx}
                   >
-                    <Ionicons name="checkmark-circle" size={18} color="#FFF" />
+                    {isSavingTx ? (
+                      <ActivityIndicator size="small" color="#FFF" />
+                    ) : (
+                      <Ionicons name="checkmark-circle" size={18} color="#FFF" />
+                    )}
                     <Text style={styles.confirmBtnText}>
-                      {isSaving ? 'Saving...' : 'Confirm & Save'}
+                      {isSavingTx ? 'Saving...' : 'Confirm & Save'}
                     </Text>
                   </TouchableOpacity>
                 </View>
               </View>
-            )}
+            ) : null}
+
+            {/* CHECK_BALANCE PostgreSQL Result Card */}
+            {voiceBalanceResult ? (
+              <View style={styles.confirmCard}>
+                <View style={styles.confirmTop}>
+                  <Text style={styles.confirmHeading}>
+                    #{voiceBalanceResult.customerId} • {voiceBalanceResult.name}
+                  </Text>
+                  <View style={[styles.pillBadge, { backgroundColor: '#EFF6FF' }]}>
+                    <Text style={[styles.pillText, { color: '#2563EB' }]}>LIVE BALANCE</Text>
+                  </View>
+                </View>
+
+                <View style={styles.detailGrid}>
+                  <View style={styles.detailRow}>
+                    <Text style={styles.detailKey}>Total Udhaar</Text>
+                    <Text style={styles.detailVal}>
+                      ₹{formatINR(voiceBalanceResult.totalUdhaar)}
+                    </Text>
+                  </View>
+                  <View style={styles.detailRow}>
+                    <Text style={styles.detailKey}>Total Jama</Text>
+                    <Text style={[styles.detailVal, { color: '#16A34A' }]}>
+                      ₹{formatINR(voiceBalanceResult.totalJama)}
+                    </Text>
+                  </View>
+                  <View style={[styles.detailRow, { borderBottomWidth: 0 }]}>
+                    <Text style={styles.detailKey}>Outstanding Balance</Text>
+                    <Text style={[styles.detailVal, styles.amountHighlight]}>
+                      ₹{formatINR(voiceBalanceResult.outstandingBalance)}
+                    </Text>
+                  </View>
+                </View>
+
+                <TouchableOpacity
+                  style={[styles.waButton, { backgroundColor: '#EFF6FF', borderColor: '#BFDBFE' }]}
+                  onPress={() => openCustomerLedger(voiceBalanceResult.customerId)}
+                >
+                  <Ionicons name="receipt-outline" size={16} color="#2563EB" />
+                  <Text style={[styles.waButtonText, { color: '#2563EB' }]}>
+                    Open Full Ledger
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            ) : null}
+
+            {/* TODAY_SUMMARY PostgreSQL Result Card */}
+            {voiceSummaryResult ? (
+              <View style={styles.confirmCard}>
+                <View style={styles.confirmTop}>
+                  <Text style={styles.confirmHeading}>Aaj Ka Khata Summary</Text>
+                  <View style={[styles.pillBadge, { backgroundColor: '#EFF6FF' }]}>
+                    <Text style={[styles.pillText, { color: '#2563EB' }]}>TODAY IST</Text>
+                  </View>
+                </View>
+
+                <View style={styles.detailGrid}>
+                  <View style={styles.detailRow}>
+                    <Text style={styles.detailKey}>Today's Udhaar</Text>
+                    <Text style={[styles.detailVal, { color: '#DC2626' }]}>
+                      ₹{formatINR(voiceSummaryResult.todayUdhaar)}
+                    </Text>
+                  </View>
+                  <View style={styles.detailRow}>
+                    <Text style={styles.detailKey}>Today's Jama</Text>
+                    <Text style={[styles.detailVal, { color: '#16A34A' }]}>
+                      ₹{formatINR(voiceSummaryResult.todayJama)}
+                    </Text>
+                  </View>
+                  <View style={styles.detailRow}>
+                    <Text style={styles.detailKey}>Total Outstanding</Text>
+                    <Text style={[styles.detailVal, styles.amountHighlight]}>
+                      ₹{formatINR(voiceSummaryResult.totalOutstanding)}
+                    </Text>
+                  </View>
+                  <View style={[styles.detailRow, { borderBottomWidth: 0 }]}>
+                    <Text style={styles.detailKey}>Total Customers</Text>
+                    <Text style={styles.detailVal}>{voiceSummaryResult.totalCustomers}</Text>
+                  </View>
+                </View>
+              </View>
+            ) : null}
           </View>
         )}
 
         {activeTab === 'customers' && (
           <View>
             <View style={styles.customerSectionTop}>
-              <Text style={styles.sectionTitle}>Customer Khata ({filteredCustomers.length})</Text>
+              <Text style={styles.sectionTitle}>Customer Khata ({customers.length})</Text>
               <TouchableOpacity
                 style={styles.addCustBtn}
                 onPress={() => setIsAddModalVisible(true)}
@@ -613,82 +952,229 @@ export default function App() {
               <Ionicons name="search" size={18} color="#94A3B8" />
               <TextInput
                 style={styles.searchInput}
-                placeholder="Naam ya gali se search karein..."
+                placeholder="Customer naam se search karein..."
                 placeholderTextColor="#94A3B8"
                 value={searchQuery}
                 onChangeText={setSearchQuery}
               />
+              {isSearchingCustomers ? (
+                <ActivityIndicator size="small" color="#2563EB" />
+              ) : searchQuery ? (
+                <TouchableOpacity onPress={() => setSearchQuery('')}>
+                  <Ionicons name="close-circle" size={18} color="#94A3B8" />
+                </TouchableOpacity>
+              ) : null}
             </View>
 
-            {filteredCustomers.map((c) => (
-              <View key={String(c.id)} style={styles.customerCard}>
-                <View style={styles.customerHeader}>
-                  <View style={styles.avatar}>
-                    <Text style={styles.avatarText}>{getInitials(c.name)}</Text>
-                  </View>
-
-                  <View style={{ flex: 1, marginLeft: 12 }}>
-                    <View style={styles.nameRow}>
-                      <Text style={styles.customerName}>{c.name}</Text>
-                      {c.tag ? (
-                        <View style={styles.tagChip}>
-                          <Text style={styles.tagChipText}>{c.tag}</Text>
-                        </View>
-                      ) : null}
-                    </View>
-                    <Text style={styles.customerItem} numberOfLines={1}>
-                      {c.lastItem}
-                    </Text>
-                    <Text style={styles.customerTime}>{c.updatedAt}</Text>
-                  </View>
-
-                  <View style={{ alignItems: 'flex-end' }}>
-                    <Text
-                      style={[
-                        styles.balanceAmt,
-                        { color: c.balance > 0 ? '#DC2626' : '#16A34A' },
-                      ]}
-                    >
-                      ₹{c.balance}
-                    </Text>
-                    <Text style={styles.balanceSub}>{c.balance > 0 ? 'Baki Hai' : 'Clear'}</Text>
-                  </View>
-                </View>
-
-                {c.balance > 0 && (
-                  <TouchableOpacity
-                    style={styles.waButton}
-                    onPress={() => sendWhatsAppReminder(c)}
-                  >
-                    <Ionicons name="logo-whatsapp" size={16} color="#16A34A" />
-                    <Text style={styles.waButtonText}>WhatsApp + UPI Reminder Bhejein</Text>
-                  </TouchableOpacity>
-                )}
+            {isSyncing && customers.length === 0 ? (
+              <View style={styles.emptyCard}>
+                <ActivityIndicator size="small" color="#2563EB" />
+                <Text style={styles.emptyText}>Customers load ho rahe hain...</Text>
               </View>
-            ))}
+            ) : customers.length === 0 ? (
+              <View style={styles.emptyCard}>
+                <Text style={styles.emptyText}>
+                  {searchQuery.trim()
+                    ? `"${searchQuery.trim()}" naam ka koi customer nahi mila.`
+                    : 'Abhi koi customer nahi hai. "+ Add Customer" se shuru karein.'}
+                </Text>
+              </View>
+            ) : (
+              customers.map((c) => {
+                const outstanding = Number(c.balance?.outstandingBalance || 0);
+                return (
+                  <TouchableOpacity
+                    key={String(c.id)}
+                    style={styles.customerCard}
+                    activeOpacity={0.85}
+                    onPress={() => openCustomerLedger(c.id)}
+                  >
+                    <View style={styles.customerHeader}>
+                      <View style={styles.avatar}>
+                        <Text style={styles.avatarText}>{getInitials(c.name)}</Text>
+                      </View>
+
+                      <View style={{ flex: 1, marginLeft: 12 }}>
+                        <View style={styles.nameRow}>
+                          <Text style={styles.customerName}>{c.name}</Text>
+                          <View style={styles.tagChip}>
+                            <Text style={styles.tagChipText}>ID #{c.id}</Text>
+                          </View>
+                        </View>
+                        <Text style={styles.customerItem} numberOfLines={1}>
+                          {c.phone || 'Phone not added'}
+                        </Text>
+                        <Text style={styles.customerTime}>
+                          Tap to view ledger • {formatDateTime(c.createdAt)}
+                        </Text>
+                      </View>
+
+                      <View style={{ alignItems: 'flex-end' }}>
+                        <Text
+                          style={[
+                            styles.balanceAmt,
+                            { color: outstanding > 0 ? '#DC2626' : '#16A34A' },
+                          ]}
+                        >
+                          ₹{formatINR(c.balance?.outstandingBalance || '0.00')}
+                        </Text>
+                        <Text style={styles.balanceSub}>
+                          {outstanding > 0 ? 'Baki Hai' : 'Clear'}
+                        </Text>
+                      </View>
+                    </View>
+
+                    {outstanding > 0 && (
+                      <TouchableOpacity
+                        style={styles.waButton}
+                        onPress={(e) => {
+                          e.stopPropagation();
+                          sendWhatsAppReminder(c);
+                        }}
+                      >
+                        <Ionicons name="logo-whatsapp" size={16} color="#16A34A" />
+                        <Text style={styles.waButtonText}>WhatsApp + UPI Reminder Bhejein</Text>
+                      </TouchableOpacity>
+                    )}
+                  </TouchableOpacity>
+                );
+              })
+            )}
           </View>
         )}
 
         {activeTab === 'dashboard' && (
           <View>
+            {/* 4 Live Summary Metric Cards */}
+            <View style={styles.statsGrid}>
+              <View style={styles.statCard}>
+                <Text style={styles.statLabel}>TOTAL OUTSTANDING</Text>
+                <Text style={[styles.statValue, { color: '#DC2626' }]}>
+                  ₹{dashboardSummary ? formatINR(dashboardSummary.totalOutstanding) : '0.00'}
+                </Text>
+              </View>
+              <View style={styles.statCard}>
+                <Text style={styles.statLabel}>TOTAL CUSTOMERS</Text>
+                <Text style={[styles.statValue, { color: '#2563EB' }]}>
+                  {dashboardSummary ? dashboardSummary.totalCustomers : 0}
+                </Text>
+              </View>
+              <View style={styles.statCard}>
+                <Text style={styles.statLabel}>TODAY'S UDHAAR</Text>
+                <Text style={[styles.statValue, { color: '#EA580C' }]}>
+                  ₹{dashboardSummary ? formatINR(dashboardSummary.todayUdhaar) : '0.00'}
+                </Text>
+              </View>
+              <View style={styles.statCard}>
+                <Text style={styles.statLabel}>TODAY'S JAMA</Text>
+                <Text style={[styles.statValue, { color: '#16A34A' }]}>
+                  ₹{dashboardSummary ? formatINR(dashboardSummary.todayJama) : '0.00'}
+                </Text>
+              </View>
+            </View>
+
             <View style={styles.customerSectionTop}>
-              <Text style={styles.sectionTitle}>Recent Transactions</Text>
-              <TouchableOpacity onPress={syncAllData}>
+              <Text style={styles.sectionTitle}>Transactions</Text>
+              <TouchableOpacity onPress={() => syncAllData()}>
                 <Text style={{ color: '#2563EB', fontFamily: 'JakartaBold', fontSize: 13 }}>
                   ↻ Refresh
                 </Text>
               </TouchableOpacity>
             </View>
 
-            {recentTransactions.length > 0 ? (
-              recentTransactions.map((tx) => (
-                <View key={String(tx.id)} style={styles.customerCard}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={{ marginBottom: 12 }}
+            >
+              {(['RECENT', 'ALL', 'UDHAAR', 'JAMA'] as DashboardFilter[]).map((filter) => (
+                <TouchableOpacity
+                  key={filter}
+                  style={[
+                    styles.filterChip,
+                    dashboardFilter === filter && styles.filterChipActive,
+                  ]}
+                  onPress={() => handleSelectDashboardFilter(filter)}
+                >
+                  <Text
+                    style={[
+                      styles.filterChipText,
+                      dashboardFilter === filter && styles.filterChipTextActive,
+                    ]}
+                  >
+                    {filter === 'RECENT'
+                      ? 'Recent (10)'
+                      : filter === 'ALL'
+                      ? 'All'
+                      : filter}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+
+            {isLoadingDashboardList ? (
+              <View style={styles.emptyCard}>
+                <ActivityIndicator size="small" color="#2563EB" />
+                <Text style={styles.emptyText}>Transactions load ho rahe hain...</Text>
+              </View>
+            ) : dashboardFilter === 'RECENT' ? (
+              recentTransactions.length > 0 ? (
+                recentTransactions.map((tx) => (
+                  <TouchableOpacity
+                    key={String(tx.id)}
+                    style={styles.customerCard}
+                    onPress={() => openCustomerLedger(tx.customerId)}
+                  >
+                    <View style={styles.customerHeader}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.customerName}>
+                          {tx.customerName} (#{tx.customerId})
+                        </Text>
+                        <Text style={styles.customerItem}>
+                          {tx.description || `${tx.type} entry`}
+                        </Text>
+                        <Text style={styles.customerTime}>
+                          {formatDateTime(tx.createdAt)}
+                        </Text>
+                      </View>
+                      <Text
+                        style={[
+                          styles.balanceAmt,
+                          { color: tx.type === 'UDHAAR' ? '#DC2626' : '#16A34A' },
+                        ]}
+                      >
+                        {tx.type === 'UDHAAR' ? '+' : '-'}₹{formatINR(tx.amount)}
+                      </Text>
+                    </View>
+                  </TouchableOpacity>
+                ))
+              ) : (
+                <View style={styles.emptyCard}>
+                  <Text style={styles.emptyText}>
+                    {backendOnline
+                      ? 'Abhi koi recent transaction nahi hai.'
+                      : 'Backend offline hai.'}
+                  </Text>
+                </View>
+              )
+            ) : filteredTransactions.length > 0 ? (
+              filteredTransactions.map((tx) => (
+                <TouchableOpacity
+                  key={String(tx.id)}
+                  style={styles.customerCard}
+                  onPress={() => openCustomerLedger(tx.customerId)}
+                >
                   <View style={styles.customerHeader}>
                     <View style={{ flex: 1 }}>
                       <Text style={styles.customerName}>
-                        {tx.customer?.name || tx.customerName || 'Customer'}
+                        {tx.customer?.name || 'Customer'} (#{tx.customerId})
                       </Text>
-                      <Text style={styles.customerItem}>{tx.note || tx.items || 'Entry'}</Text>
+                      <Text style={styles.customerItem}>
+                        {tx.description || tx.originalText || `${tx.type} entry`}
+                      </Text>
+                      <Text style={styles.customerTime}>
+                        {formatDateTime(tx.createdAt)}
+                      </Text>
                     </View>
                     <Text
                       style={[
@@ -696,18 +1182,14 @@ export default function App() {
                         { color: tx.type === 'UDHAAR' ? '#DC2626' : '#16A34A' },
                       ]}
                     >
-                      {tx.type === 'UDHAAR' ? '+' : '-'}₹{tx.amount}
+                      {tx.type === 'UDHAAR' ? '+' : '-'}₹{formatINR(tx.amount)}
                     </Text>
                   </View>
-                </View>
+                </TouchableOpacity>
               ))
             ) : (
-              <View style={styles.customerCard}>
-                <Text style={styles.customerItem}>
-                  {backendOnline
-                    ? 'Abhi koi recent transaction nahi hai.'
-                    : 'Backend offline hai — local customers list active hai.'}
-                </Text>
+              <View style={styles.emptyCard}>
+                <Text style={styles.emptyText}>Koi matching transaction nahi mila.</Text>
               </View>
             )}
           </View>
@@ -739,48 +1221,223 @@ export default function App() {
               onChangeText={setNewCustName}
             />
 
-            <Text style={styles.inputLabel}>Pehchan / Area Tag</Text>
-            <TextInput
-              style={styles.modalInput}
-              placeholder="Jaise: Mandir Wali Gali"
-              placeholderTextColor="#94A3B8"
-              value={newCustTag}
-              onChangeText={setNewCustTag}
-            />
-
-            <Text style={styles.inputLabel}>WhatsApp Mobile Number</Text>
+            <Text style={styles.inputLabel}>Mobile Number (Optional)</Text>
             <TextInput
               style={styles.modalInput}
               placeholder="9876543210"
               placeholderTextColor="#94A3B8"
               keyboardType="phone-pad"
-              maxLength={10}
+              maxLength={14}
               value={newCustPhone}
               onChangeText={setNewCustPhone}
             />
 
-            <Text style={styles.inputLabel}>Purana Baki Udhaar (Optional ₹)</Text>
+            <Text style={styles.inputLabel}>Opening Udhaar (Optional ₹)</Text>
             <TextInput
               style={styles.modalInput}
               placeholder="0"
               placeholderTextColor="#94A3B8"
-              keyboardType="numeric"
-              value={newCustBalance}
-              onChangeText={setNewCustBalance}
+              keyboardType="decimal-pad"
+              value={newCustOpeningUdhaar}
+              onChangeText={setNewCustOpeningUdhaar}
             />
 
             <View style={styles.modalActions}>
               <TouchableOpacity
                 style={styles.modalCancelBtn}
                 onPress={() => setIsAddModalVisible(false)}
+                disabled={isCreatingCustomer}
               >
                 <Text style={styles.modalCancelText}>Cancel</Text>
               </TouchableOpacity>
-              <TouchableOpacity style={styles.modalSaveBtn} onPress={handleAddCustomer}>
-                <Ionicons name="checkmark" size={18} color="#FFF" />
-                <Text style={styles.modalSaveText}>Save Customer</Text>
+              <TouchableOpacity
+                style={[styles.modalSaveBtn, isCreatingCustomer && { opacity: 0.7 }]}
+                onPress={handleAddCustomer}
+                disabled={isCreatingCustomer}
+              >
+                {isCreatingCustomer ? (
+                  <ActivityIndicator size="small" color="#FFF" />
+                ) : (
+                  <Ionicons name="checkmark" size={18} color="#FFF" />
+                )}
+                <Text style={styles.modalSaveText}>
+                  {isCreatingCustomer ? 'Saving...' : 'Save Customer'}
+                </Text>
               </TouchableOpacity>
             </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Customer Detail & Ledger Modal */}
+      <Modal
+        visible={selectedLedgerCustomerId !== null}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setSelectedLedgerCustomerId(null)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalCard, { maxHeight: '86%' }]}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>
+                {customerLedger
+                  ? `${customerLedger.customer.name} (#${customerLedger.customer.id})`
+                  : 'Customer Ledger'}
+              </Text>
+              <TouchableOpacity onPress={() => setSelectedLedgerCustomerId(null)}>
+                <Ionicons name="close" size={24} color="#64748B" />
+              </TouchableOpacity>
+            </View>
+
+            {isLoadingLedger ? (
+              <View style={styles.emptyCard}>
+                <ActivityIndicator size="small" color="#2563EB" />
+                <Text style={styles.emptyText}>Ledger load ho raha hai...</Text>
+              </View>
+            ) : ledgerError ? (
+              <View style={styles.voiceErrorCard}>
+                <Ionicons name="alert-circle" size={18} color="#DC2626" />
+                <Text style={styles.voiceErrorText}>{ledgerError}</Text>
+              </View>
+            ) : customerLedger ? (
+              <ScrollView showsVerticalScrollIndicator={false}>
+                <Text style={styles.ledgerSubMeta}>
+                  Phone: {customerLedger.customer.phone || 'Not added'} • Since{' '}
+                  {formatDateTime(customerLedger.customer.createdAt)}
+                </Text>
+
+                <View style={styles.detailGrid}>
+                  <View style={styles.detailRow}>
+                    <Text style={styles.detailKey}>Total Udhaar</Text>
+                    <Text style={[styles.detailVal, { color: '#DC2626' }]}>
+                      ₹{formatINR(customerLedger.totalUdhaar)}
+                    </Text>
+                  </View>
+                  <View style={styles.detailRow}>
+                    <Text style={styles.detailKey}>Total Jama</Text>
+                    <Text style={[styles.detailVal, { color: '#16A34A' }]}>
+                      ₹{formatINR(customerLedger.totalJama)}
+                    </Text>
+                  </View>
+                  <View style={[styles.detailRow, { borderBottomWidth: 0 }]}>
+                    <Text style={styles.detailKey}>Outstanding Balance</Text>
+                    <Text style={[styles.detailVal, styles.amountHighlight]}>
+                      ₹{formatINR(customerLedger.outstandingBalance)}
+                    </Text>
+                  </View>
+                </View>
+
+                <TouchableOpacity
+                  style={[styles.addCustBtn, { marginTop: 12, alignSelf: 'flex-start' }]}
+                  onPress={() => {
+                    setShowManualTxForm((prev) => !prev);
+                    setManualTxIdempotencyKey(generateIdempotencyKey());
+                  }}
+                >
+                  <Ionicons name="add-circle-outline" size={16} color="#FFF" />
+                  <Text style={styles.addCustBtnText}>
+                    {showManualTxForm ? 'Close Entry Form' : '+ Record Udhaar / Jama'}
+                  </Text>
+                </TouchableOpacity>
+
+                {showManualTxForm ? (
+                  <View style={styles.manualTxBox}>
+                    <View style={styles.typeToggleRow}>
+                      {(['UDHAAR', 'JAMA'] as TransactionType[]).map((t) => (
+                        <TouchableOpacity
+                          key={t}
+                          style={[
+                            styles.typeToggleBtn,
+                            manualTxType === t &&
+                              (t === 'UDHAAR'
+                                ? styles.typeToggleUdhaar
+                                : styles.typeToggleJama),
+                          ]}
+                          onPress={() => setManualTxType(t)}
+                        >
+                          <Text
+                            style={[
+                              styles.typeToggleText,
+                              manualTxType === t && { color: '#FFF' },
+                            ]}
+                          >
+                            {t}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+
+                    <TextInput
+                      style={styles.modalInput}
+                      placeholder="Amount (₹)"
+                      placeholderTextColor="#94A3B8"
+                      keyboardType="decimal-pad"
+                      value={manualTxAmount}
+                      onChangeText={(val) => {
+                        setManualTxAmount(val);
+                        setManualTxIdempotencyKey(generateIdempotencyKey());
+                      }}
+                    />
+
+                    <TextInput
+                      style={[styles.modalInput, { marginTop: 8 }]}
+                      placeholder="Description / Note (Optional)"
+                      placeholderTextColor="#94A3B8"
+                      value={manualTxDescription}
+                      onChangeText={setManualTxDescription}
+                    />
+
+                    <TouchableOpacity
+                      style={[
+                        styles.confirmBtn,
+                        { marginTop: 10 },
+                        isSavingManualTx && { opacity: 0.7 },
+                      ]}
+                      onPress={handleSaveManualTransaction}
+                      disabled={isSavingManualTx}
+                    >
+                      <Text style={styles.confirmBtnText}>
+                        {isSavingManualTx ? 'Saving...' : `Save ${manualTxType}`}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : null}
+
+                <Text style={[styles.sectionTitle, { marginTop: 16, marginBottom: 8 }]}>
+                  Transaction History ({customerLedger.transactions.length})
+                </Text>
+
+                {customerLedger.transactions.length === 0 ? (
+                  <View style={styles.emptyCard}>
+                    <Text style={styles.emptyText}>
+                      Is customer ka abhi koi transaction nahi hai.
+                    </Text>
+                  </View>
+                ) : (
+                  customerLedger.transactions.map((tx) => (
+                    <View key={tx.id} style={styles.ledgerRow}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.customerName}>{tx.type}</Text>
+                        <Text style={styles.customerItem}>
+                          {tx.description || tx.originalText || 'Entry'}
+                        </Text>
+                        <Text style={styles.customerTime}>
+                          {formatDateTime(tx.createdAt)}
+                        </Text>
+                      </View>
+                      <Text
+                        style={[
+                          styles.balanceAmt,
+                          { color: tx.type === 'UDHAAR' ? '#DC2626' : '#16A34A' },
+                        ]}
+                      >
+                        {tx.type === 'UDHAAR' ? '+' : '-'}₹{formatINR(tx.amount)}
+                      </Text>
+                    </View>
+                  ))
+                )}
+              </ScrollView>
+            ) : null}
           </View>
         </View>
       </Modal>
@@ -836,7 +1493,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   brandRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  headerTitle: { color: '#FFFFFF', fontSize: 22, fontFamily: 'JakartaExtraBold', letterSpacing: -0.4 },
+  headerTitle: {
+    color: '#FFFFFF',
+    fontSize: 22,
+    fontFamily: 'JakartaExtraBold',
+    letterSpacing: -0.4,
+  },
   wisprPill: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -871,9 +1533,24 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   heroLeft: { flex: 1 },
-  heroLabel: { color: '#94A3B8', fontSize: 11, fontFamily: 'JakartaBold', letterSpacing: 0.8 },
-  heroAmount: { color: '#FFFFFF', fontSize: 32, fontFamily: 'JakartaExtraBold', marginTop: 4 },
-  heroFootnote: { color: '#38BDF8', fontSize: 12, fontFamily: 'JakartaMedium', marginTop: 4 },
+  heroLabel: {
+    color: '#94A3B8',
+    fontSize: 11,
+    fontFamily: 'JakartaBold',
+    letterSpacing: 0.8,
+  },
+  heroAmount: {
+    color: '#FFFFFF',
+    fontSize: 30,
+    fontFamily: 'JakartaExtraBold',
+    marginTop: 4,
+  },
+  heroFootnote: {
+    color: '#38BDF8',
+    fontSize: 12,
+    fontFamily: 'JakartaMedium',
+    marginTop: 4,
+  },
   heroIconBox: {
     width: 52,
     height: 52,
@@ -882,8 +1559,28 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
+  errorBanner: {
+    marginHorizontal: 16,
+    marginBottom: 10,
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  errorBannerText: { flex: 1, color: '#991B1B', fontSize: 12, fontFamily: 'JakartaMedium' },
+  retryLink: { color: '#2563EB', fontSize: 12, fontFamily: 'JakartaBold' },
   body: { flex: 1, paddingHorizontal: 16 },
-  sectionHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 4,
+  },
   sectionTitle: { fontSize: 17, fontFamily: 'JakartaBold', color: '#0F172A' },
   graceBadge: {
     fontSize: 11,
@@ -894,7 +1591,13 @@ const styles = StyleSheet.create({
     paddingVertical: 3,
     borderRadius: 8,
   },
-  helperText: { fontSize: 13, fontFamily: 'JakartaRegular', color: '#64748B', marginTop: 4, marginBottom: 12 },
+  helperText: {
+    fontSize: 13,
+    fontFamily: 'JakartaRegular',
+    color: '#64748B',
+    marginTop: 4,
+    marginBottom: 12,
+  },
   voiceCard: {
     backgroundColor: '#FFFFFF',
     borderRadius: 18,
@@ -902,7 +1605,14 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: '#2563EB',
   },
-  textInput: { minHeight: 88, fontSize: 16, fontFamily: 'JakartaMedium', color: '#0F172A', lineHeight: 24, textAlignVertical: 'top' },
+  textInput: {
+    minHeight: 88,
+    fontSize: 16,
+    fontFamily: 'JakartaMedium',
+    color: '#0F172A',
+    lineHeight: 24,
+    textAlignVertical: 'top',
+  },
   voiceFooter: {
     flexDirection: 'row',
     justifyContent: 'flex-end',
@@ -925,58 +1635,359 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   primaryBtnText: { color: '#FFFFFF', fontFamily: 'JakartaBold', fontSize: 14 },
-  chipLabel: { fontSize: 11, fontFamily: 'JakartaBold', color: '#94A3B8', letterSpacing: 0.6, marginTop: 16, marginBottom: 8 },
+  chipLabel: {
+    fontSize: 11,
+    fontFamily: 'JakartaBold',
+    color: '#94A3B8',
+    letterSpacing: 0.6,
+    marginTop: 16,
+    marginBottom: 8,
+  },
   chipScroll: { flexDirection: 'row', marginBottom: 16 },
-  chip: { backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E2E8F0', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20, marginRight: 8 },
+  chip: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 20,
+    marginRight: 8,
+  },
   chipText: { fontSize: 12, fontFamily: 'JakartaSemiBold', color: '#334155' },
-  confirmCard: { backgroundColor: '#FFFFFF', borderRadius: 18, padding: 18, borderWidth: 1, borderColor: '#E2E8F0' },
-  confirmTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
+  voiceErrorCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 12,
+    gap: 8,
+  },
+  voiceErrorText: { flex: 1, color: '#991B1B', fontSize: 13, fontFamily: 'JakartaMedium' },
+  confirmCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 18,
+    padding: 18,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    marginBottom: 12,
+  },
+  confirmTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
   confirmHeading: { fontSize: 16, fontFamily: 'JakartaBold', color: '#0F172A' },
   pillBadge: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 },
   pillText: { fontSize: 11, fontFamily: 'JakartaExtraBold' },
-  noiseAlert: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#FDE68A', padding: 10, borderRadius: 10, marginBottom: 12, gap: 8 },
-  noiseAlertText: { color: '#92400E', fontSize: 12, fontFamily: 'JakartaMedium', flex: 1 },
-  detailGrid: { backgroundColor: '#F8FAFC', borderRadius: 12, paddingHorizontal: 14, paddingVertical: 4 },
-  detailRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: '#E2E8F0' },
+  clarificationText: {
+    fontSize: 14,
+    fontFamily: 'JakartaMedium',
+    color: '#334155',
+    lineHeight: 20,
+  },
+  candidateList: { marginTop: 12, gap: 8 },
+  candidateTitle: { fontSize: 12, fontFamily: 'JakartaBold', color: '#64748B' },
+  candidateBtn: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 12,
+    padding: 12,
+  },
+  candidateName: { fontSize: 14, fontFamily: 'JakartaBold', color: '#0F172A' },
+  candidatePhone: { fontSize: 12, fontFamily: 'JakartaRegular', color: '#64748B' },
+  detailGrid: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 4,
+  },
+  detailRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
+  },
   detailKey: { fontSize: 13, fontFamily: 'JakartaMedium', color: '#64748B' },
-  detailVal: { fontSize: 14, fontFamily: 'JakartaBold', color: '#0F172A', textAlign: 'right' },
+  detailVal: {
+    fontSize: 14,
+    fontFamily: 'JakartaBold',
+    color: '#0F172A',
+    textAlign: 'right',
+  },
   amountHighlight: { fontSize: 17, fontFamily: 'JakartaExtraBold', color: '#2563EB' },
   confirmActions: { flexDirection: 'row', gap: 10, marginTop: 14 },
-  undoBtn: { flex: 1, paddingVertical: 12, borderRadius: 12, backgroundColor: '#F1F5F9', alignItems: 'center' },
+  undoBtn: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 12,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+  },
   undoBtnText: { color: '#475569', fontFamily: 'JakartaBold', fontSize: 14 },
-  confirmBtn: { flex: 2, paddingVertical: 12, borderRadius: 12, backgroundColor: '#16A34A', flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 6 },
+  confirmBtn: {
+    flex: 2,
+    paddingVertical: 12,
+    borderRadius: 12,
+    backgroundColor: '#16A34A',
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 6,
+  },
   confirmBtnText: { color: '#FFFFFF', fontFamily: 'JakartaBold', fontSize: 14 },
-  customerSectionTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 4, marginBottom: 10 },
-  addCustBtn: { backgroundColor: '#2563EB', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, gap: 5 },
+  customerSectionTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 4,
+    marginBottom: 10,
+  },
+  addCustBtn: {
+    backgroundColor: '#2563EB',
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    gap: 5,
+  },
   addCustBtnText: { color: '#FFFFFF', fontFamily: 'JakartaBold', fontSize: 12 },
-  searchBox: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#FFFFFF', borderRadius: 12, paddingHorizontal: 12, marginBottom: 12, borderWidth: 1, borderColor: '#E2E8F0', height: 44, gap: 8 },
+  searchBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    height: 44,
+    gap: 8,
+  },
   searchInput: { flex: 1, fontSize: 14, fontFamily: 'JakartaMedium', color: '#0F172A' },
-  customerCard: { backgroundColor: '#FFFFFF', padding: 16, borderRadius: 16, marginBottom: 12, borderWidth: 1, borderColor: '#E2E8F0' },
+  customerCard: {
+    backgroundColor: '#FFFFFF',
+    padding: 16,
+    borderRadius: 16,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
   customerHeader: { flexDirection: 'row', alignItems: 'center' },
-  avatar: { width: 44, height: 44, borderRadius: 22, backgroundColor: '#EFF6FF', justifyContent: 'center', alignItems: 'center' },
+  avatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#EFF6FF',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
   avatarText: { color: '#2563EB', fontFamily: 'JakartaBold', fontSize: 15 },
   nameRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   customerName: { fontSize: 15, fontFamily: 'JakartaBold', color: '#0F172A' },
-  tagChip: { backgroundColor: '#F1F5F9', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 },
-  tagChipText: { fontSize: 10, fontFamily: 'JakartaSemiBold', color: '#475569' },
-  customerItem: { fontSize: 13, fontFamily: 'JakartaRegular', color: '#475569', marginTop: 3 },
-  customerTime: { fontSize: 11, fontFamily: 'JakartaMedium', color: '#94A3B8', marginTop: 2 },
-  balanceAmt: { fontSize: 18, fontFamily: 'JakartaExtraBold' },
-  balanceSub: { fontSize: 11, fontFamily: 'JakartaMedium', color: '#64748B', marginTop: 1 },
-  waButton: { marginTop: 12, backgroundColor: '#F0FDF4', borderWidth: 1, borderColor: '#BBF7D0', paddingVertical: 10, borderRadius: 10, flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 6 },
+  tagChip: {
+    backgroundColor: '#EFF6FF',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  tagChipText: { fontSize: 10, fontFamily: 'JakartaBold', color: '#2563EB' },
+  customerItem: {
+    fontSize: 13,
+    fontFamily: 'JakartaRegular',
+    color: '#475569',
+    marginTop: 3,
+  },
+  customerTime: {
+    fontSize: 11,
+    fontFamily: 'JakartaMedium',
+    color: '#94A3B8',
+    marginTop: 2,
+  },
+  balanceAmt: { fontSize: 17, fontFamily: 'JakartaExtraBold' },
+  balanceSub: {
+    fontSize: 11,
+    fontFamily: 'JakartaMedium',
+    color: '#64748B',
+    marginTop: 1,
+  },
+  waButton: {
+    marginTop: 12,
+    backgroundColor: '#F0FDF4',
+    borderWidth: 1,
+    borderColor: '#BBF7D0',
+    paddingVertical: 10,
+    borderRadius: 10,
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 6,
+  },
   waButtonText: { color: '#15803D', fontFamily: 'JakartaBold', fontSize: 13 },
-  modalOverlay: { flex: 1, backgroundColor: 'rgba(15, 23, 42, 0.6)', justifyContent: 'flex-end' },
-  modalCard: { backgroundColor: '#FFFFFF', borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20, paddingBottom: Platform.OS === 'ios' ? 32 : 22 },
-  modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 },
+  statsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    marginBottom: 14,
+  },
+  statCard: {
+    width: '48.4%',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  statLabel: {
+    fontSize: 10,
+    fontFamily: 'JakartaBold',
+    color: '#64748B',
+    letterSpacing: 0.5,
+  },
+  statValue: {
+    fontSize: 18,
+    fontFamily: 'JakartaExtraBold',
+    marginTop: 6,
+  },
+  filterChip: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 20,
+    marginRight: 8,
+  },
+  filterChipActive: {
+    backgroundColor: '#2563EB',
+    borderColor: '#2563EB',
+  },
+  filterChipText: { fontSize: 12, fontFamily: 'JakartaSemiBold', color: '#475569' },
+  filterChipTextActive: { color: '#FFFFFF' },
+  emptyCard: {
+    backgroundColor: '#FFFFFF',
+    padding: 20,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    alignItems: 'center',
+    gap: 8,
+  },
+  emptyText: {
+    fontSize: 13,
+    fontFamily: 'JakartaMedium',
+    color: '#64748B',
+    textAlign: 'center',
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.6)',
+    justifyContent: 'flex-end',
+  },
+  modalCard: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: 20,
+    paddingBottom: Platform.OS === 'ios' ? 32 : 22,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 10,
+  },
   modalTitle: { fontSize: 18, fontFamily: 'JakartaBold', color: '#0F172A' },
-  inputLabel: { fontSize: 12, fontFamily: 'JakartaSemiBold', color: '#475569', marginTop: 10, marginBottom: 5 },
-  modalInput: { backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 12, paddingHorizontal: 14, paddingVertical: 11, fontSize: 14, fontFamily: 'JakartaMedium', color: '#0F172A' },
+  ledgerSubMeta: {
+    fontSize: 12,
+    fontFamily: 'JakartaMedium',
+    color: '#64748B',
+    marginBottom: 12,
+  },
+  manualTxBox: {
+    marginTop: 12,
+    backgroundColor: '#F8FAFC',
+    borderRadius: 14,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  typeToggleRow: { flexDirection: 'row', gap: 8, marginBottom: 10 },
+  typeToggleBtn: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+  },
+  typeToggleUdhaar: { backgroundColor: '#DC2626', borderColor: '#DC2626' },
+  typeToggleJama: { backgroundColor: '#16A34A', borderColor: '#16A34A' },
+  typeToggleText: { fontSize: 12, fontFamily: 'JakartaBold', color: '#334155' },
+  ledgerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
+  },
+  inputLabel: {
+    fontSize: 12,
+    fontFamily: 'JakartaSemiBold',
+    color: '#475569',
+    marginTop: 10,
+    marginBottom: 5,
+  },
+  modalInput: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    fontSize: 14,
+    fontFamily: 'JakartaMedium',
+    color: '#0F172A',
+  },
   modalActions: { flexDirection: 'row', gap: 10, marginTop: 18 },
-  modalCancelBtn: { flex: 1, paddingVertical: 13, borderRadius: 12, backgroundColor: '#F1F5F9', alignItems: 'center' },
+  modalCancelBtn: {
+    flex: 1,
+    paddingVertical: 13,
+    borderRadius: 12,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+  },
   modalCancelText: { color: '#475569', fontFamily: 'JakartaBold', fontSize: 14 },
-  modalSaveBtn: { flex: 2, paddingVertical: 13, borderRadius: 12, backgroundColor: '#2563EB', flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 6 },
+  modalSaveBtn: {
+    flex: 2,
+    paddingVertical: 13,
+    borderRadius: 12,
+    backgroundColor: '#2563EB',
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 6,
+  },
   modalSaveText: { color: '#FFFFFF', fontFamily: 'JakartaBold', fontSize: 14 },
-  tabBar: { flexDirection: 'row', backgroundColor: '#FFFFFF', borderTopWidth: 1, borderTopColor: '#E2E8F0', paddingVertical: 10, paddingBottom: Platform.OS === 'ios' ? 20 : 10 },
+  tabBar: {
+    flexDirection: 'row',
+    backgroundColor: '#FFFFFF',
+    borderTopWidth: 1,
+    borderTopColor: '#E2E8F0',
+    paddingVertical: 10,
+    paddingBottom: Platform.OS === 'ios' ? 20 : 10,
+  },
   tabItem: { flex: 1, alignItems: 'center', gap: 3 },
   tabLabel: { fontSize: 11, fontFamily: 'JakartaMedium', color: '#64748B' },
   tabLabelActive: { color: '#2563EB', fontFamily: 'JakartaBold' },

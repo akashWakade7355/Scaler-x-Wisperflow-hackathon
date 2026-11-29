@@ -1,0 +1,181 @@
+import { apiRequest } from './apiClient';
+
+export type TransactionType = 'UDHAAR' | 'JAMA';
+
+export type VoiceIntent =
+  | 'ADD_CREDIT'
+  | 'RECORD_REPAYMENT'
+  | 'CHECK_BALANCE'
+  | 'TODAY_SUMMARY'
+  | 'UNKNOWN';
+
+export interface CustomerRecord {
+  id: number;
+  name: string;
+  phone: string | null;
+  createdAt: string;
+}
+
+export interface CustomerBalance {
+  customerId: number;
+  name: string;
+  totalUdhaar: string;
+  totalJama: string;
+  outstandingBalance: string;
+}
+
+export interface CustomerLedgerTransaction {
+  id: number;
+  type: TransactionType;
+  amount: string;
+  description: string | null;
+  originalText: string | null;
+  createdAt: string;
+}
+
+export interface CustomerLedger {
+  customer: CustomerRecord;
+  totalUdhaar: string;
+  totalJama: string;
+  outstandingBalance: string;
+  transactions: CustomerLedgerTransaction[];
+}
+
+export interface TransactionRecord {
+  id: number;
+  customerId: number;
+  type: TransactionType;
+  amount: string;
+  description: string | null;
+  originalText: string | null;
+  idempotencyKey: string;
+  createdAt: string;
+  customer?: {
+    id: number;
+    name: string;
+    phone: string | null;
+  };
+}
+
+export interface VoiceCustomerCandidate {
+  id: number;
+  name: string;
+  phone: string | null;
+}
+
+export interface VoiceParseResult {
+  intent: VoiceIntent;
+  customer: {
+    id: number;
+    name: string;
+  } | null;
+  customerCandidates?: VoiceCustomerCandidate[];
+  amount: string | null;
+  transactionType: TransactionType | null;
+  description: string | null;
+  requiresConfirmation: boolean;
+  needsClarification: boolean;
+  clarificationQuestion: string | null;
+}
+
+export interface DashboardSummary {
+  totalOutstanding: string;
+  todayUdhaar: string;
+  todayJama: string;
+  totalCustomers: number;
+}
+
+export interface RecentTransaction {
+  id: number;
+  customerId: number;
+  customerName: string;
+  type: TransactionType;
+  amount: string;
+  description: string | null;
+  createdAt: string;
+}
+
+interface ApiResponse<T> {
+  success: boolean;
+  message?: string;
+  data: T;
+}
+
+export const healthApi = {
+  check: () =>
+    apiRequest<{ success: boolean; message: string; database: string }>('/health', {
+      timeoutMs: 8000,
+    }),
+};
+
+export const customerApi = {
+  list: (search?: string) => {
+    const trimmed = search?.trim();
+    const query = trimmed ? `?search=${encodeURIComponent(trimmed)}` : '';
+    return apiRequest<ApiResponse<CustomerRecord[]>>(`/api/customers${query}`);
+  },
+
+  create: (input: { name: string; phone?: string | null }) =>
+    apiRequest<ApiResponse<CustomerRecord>>('/api/customers', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: input.name,
+        ...(input.phone ? { phone: input.phone } : {}),
+      }),
+    }),
+
+  getById: (id: number) =>
+    apiRequest<ApiResponse<CustomerRecord>>(`/api/customers/${id}`),
+
+  getBalance: (id: number) =>
+    apiRequest<ApiResponse<CustomerBalance>>(`/api/customers/${id}/balance`),
+
+  getLedger: (id: number) =>
+    apiRequest<ApiResponse<CustomerLedger>>(`/api/customers/${id}/ledger`),
+};
+
+export const transactionApi = {
+  create: (input: {
+    customerId: number;
+    type: TransactionType;
+    amount: string | number;
+    description?: string | null;
+    originalText?: string | null;
+    idempotencyKey: string;
+  }) =>
+    apiRequest<ApiResponse<TransactionRecord>>('/api/transactions', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  list: (filters?: { customerId?: number; type?: TransactionType }) => {
+    const params = new URLSearchParams();
+    if (filters?.customerId !== undefined) {
+      params.set('customerId', String(filters.customerId));
+    }
+    if (filters?.type) {
+      params.set('type', filters.type);
+    }
+    const qs = params.toString();
+    return apiRequest<ApiResponse<TransactionRecord[]>>(
+      `/api/transactions${qs ? `?${qs}` : ''}`
+    );
+  },
+};
+
+export const voiceApi = {
+  parse: (text: string) =>
+    apiRequest<ApiResponse<VoiceParseResult>>('/api/voice/parse', {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+      timeoutMs: 25000,
+    }),
+};
+
+export const dashboardApi = {
+  getSummary: () =>
+    apiRequest<ApiResponse<DashboardSummary>>('/api/dashboard/summary'),
+
+  getRecentTransactions: () =>
+    apiRequest<ApiResponse<RecentTransaction[]>>('/api/dashboard/recent-transactions'),
+};
