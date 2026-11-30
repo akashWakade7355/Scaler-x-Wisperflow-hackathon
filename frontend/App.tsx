@@ -41,10 +41,13 @@ import {
   DashboardSummary,
   TodayUdhaarCustomersReport,
   OutstandingCustomersReport,
+  InitialUdhaarReport,
   TransactionRecord,
   TransactionType,
   VoiceParseResult,
   VoiceCustomerCandidate,
+  VoiceClarificationOption,
+  VoiceClarificationResolution,
 } from './src/services/bolKhataApi';
 import {
   formatINR,
@@ -100,8 +103,17 @@ function BolKhataScreen() {
     useState<TodayUdhaarCustomersReport | null>(null);
   const [voiceOutstandingReport, setVoiceOutstandingReport] =
     useState<OutstandingCustomersReport | null>(null);
+  const [voiceInitialUdhaarResult, setVoiceInitialUdhaarResult] =
+    useState<InitialUdhaarReport | null>(null);
+  const [voiceCustomerLedgerResult, setVoiceCustomerLedgerResult] =
+    useState<CustomerLedger | null>(null);
+  const [selectedClarificationOptionId, setSelectedClarificationOptionId] =
+    useState<string | null>(null);
+  const [isResolvingClarification, setIsResolvingClarification] =
+    useState<boolean>(false);
   const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const ignoreTextEventsUntilRef = useRef<number>(0);
+  const voiceRequestSeqRef = useRef<number>(0);
 
   // Customers state
   const [customers, setCustomers] = useState<CustomerWithBalance[]>([]);
@@ -323,12 +335,21 @@ function BolKhataScreen() {
     }
   };
 
+  const resetVoiceDisplayResults = () => {
+    setVoiceBalanceResult(null);
+    setVoiceSummaryResult(null);
+    setVoiceTodayUdhaarReport(null);
+    setVoiceOutstandingReport(null);
+    setVoiceInitialUdhaarResult(null);
+    setVoiceCustomerLedgerResult(null);
+  };
+
   // Fetch PostgreSQL balance for CHECK_BALANCE intent
   const fetchAndSpeakBalance = async (customerId: number) => {
     try {
       const balRes = await customerApi.getBalance(customerId);
+      resetVoiceDisplayResults();
       setVoiceBalanceResult(balRes.data);
-      setVoiceSummaryResult(null);
       Speech.speak(
         `${balRes.data.name} ka kul baki udhaar ${balRes.data.outstandingBalance} rupaye hai.`,
         { language: 'hi-IN' }
@@ -342,10 +363,9 @@ function BolKhataScreen() {
   const fetchAndSpeakSummary = async () => {
     try {
       const sumRes = await dashboardApi.getSummary();
+      resetVoiceDisplayResults();
       setVoiceSummaryResult(sumRes.data);
       setDashboardSummary(sumRes.data);
-      setVoiceBalanceResult(null);
-      setVoiceTodayUdhaarReport(null);
       Speech.speak(
         `Aaj ka udhaar ${sumRes.data.todayUdhaar} rupaye, jama ${sumRes.data.todayJama} rupaye, aur kul baki ${sumRes.data.totalOutstanding} rupaye hai.`,
         { language: 'hi-IN' }
@@ -359,10 +379,8 @@ function BolKhataScreen() {
   const fetchAndSpeakTodayUdhaarCustomers = async () => {
     try {
       const report = await dashboardApi.getTodayUdhaarCustomers();
+      resetVoiceDisplayResults();
       setVoiceTodayUdhaarReport(report);
-      setVoiceBalanceResult(null);
-      setVoiceSummaryResult(null);
-      setVoiceOutstandingReport(null);
 
       if (report.totalCustomers === 0) {
         Speech.speak('Aaj kisi customer ne udhaar nahi liya hai.', { language: 'hi-IN' });
@@ -381,10 +399,8 @@ function BolKhataScreen() {
   const fetchAndSpeakOutstandingCustomers = async () => {
     try {
       const report = await dashboardApi.getOutstandingCustomers();
+      resetVoiceDisplayResults();
       setVoiceOutstandingReport(report);
-      setVoiceBalanceResult(null);
-      setVoiceSummaryResult(null);
-      setVoiceTodayUdhaarReport(null);
 
       if (report.totalCustomers === 0) {
         Speech.speak('Abhi kisi bhi customer par koi udhaar baaki nahi hai.', {
@@ -401,25 +417,94 @@ function BolKhataScreen() {
     }
   };
 
+  // Apply backend-resolved clarification result cleanly across read-only & confirmation flows
+  const applyClarificationResolution = (
+    resolution: VoiceClarificationResolution,
+    originalText: string
+  ) => {
+    if (resolution.status === 'resolved') {
+      setPendingVoice(null);
+      setSelectedClarificationOptionId(null);
+      resetVoiceDisplayResults();
+
+      if (resolution.resultType === 'CUSTOMER_BALANCE') {
+        const bal = resolution.data;
+        setVoiceBalanceResult(bal);
+        Speech.speak(
+          `${bal.name} ka kul baki udhaar ${bal.outstandingBalance} rupaye hai.`,
+          { language: 'hi-IN' }
+        );
+      } else if (resolution.resultType === 'INITIAL_UDHAAR') {
+        const initialReport = resolution.data;
+        setVoiceInitialUdhaarResult(initialReport);
+        if (initialReport.initialUdhaar) {
+          Speech.speak(
+            `${initialReport.customer.name} ka pehla udhaar ${initialReport.initialUdhaar.amount} rupaye tha.`,
+            { language: 'hi-IN' }
+          );
+        } else {
+          Speech.speak(
+            `${initialReport.customer.name} ka koi udhaar transaction nahi mila.`,
+            { language: 'hi-IN' }
+          );
+        }
+      } else if (resolution.resultType === 'CUSTOMER_LEDGER') {
+        const ledger = resolution.data;
+        setVoiceCustomerLedgerResult(ledger);
+        Speech.speak(
+          `${ledger.customer.name} ke kul ${ledger.transactions.length} transactions hain aur baki ${ledger.outstandingBalance} rupaye hai.`,
+          { language: 'hi-IN' }
+        );
+      } else if (resolution.resultType === 'TODAY_SUMMARY') {
+        setVoiceSummaryResult(resolution.data);
+        setDashboardSummary(resolution.data);
+        Speech.speak(
+          `Aaj ka udhaar ${resolution.data.todayUdhaar} rupaye, jama ${resolution.data.todayJama} rupaye, aur kul baki ${resolution.data.totalOutstanding} rupaye hai.`,
+          { language: 'hi-IN' }
+        );
+      } else if (resolution.resultType === 'TODAY_UDHAAR_CUSTOMERS') {
+        setVoiceTodayUdhaarReport(resolution.data);
+      } else if (resolution.resultType === 'ALL_OUTSTANDING_CUSTOMERS') {
+        setVoiceOutstandingReport(resolution.data);
+      }
+      return;
+    }
+
+    // confirmation_required or follow-up clarification_required (e.g., duplicate customer candidates)
+    setSelectedClarificationOptionId(null);
+    setPendingVoice({
+      originalText,
+      parsed: resolution.parsed,
+      selectedCustomer: resolution.parsed.customer,
+      idempotencyKey: generateIdempotencyKey(),
+    });
+    if (resolution.parsed.needsClarification && resolution.parsed.clarificationQuestion) {
+      Speech.speak(resolution.parsed.clarificationQuestion, { language: 'hi-IN' });
+    }
+  };
+
   // POST /api/voice/parse (Only interprets; never saves transactions directly)
   const handleAnalyzeVoice = async (rawText: string) => {
     const trimmed = rawText.trim();
     if (!trimmed) return;
+
+    const reqSeq = ++voiceRequestSeqRef.current;
 
     // Immediately dismiss keyboard & blur TextInput without clearing dictated text
     Keyboard.dismiss();
     inputRef.current?.blur();
 
     setIsProcessingVoice(true);
+    setIsResolvingClarification(false);
+    setSelectedClarificationOptionId(null);
     setVoiceError(null);
     setPendingVoice(null);
-    setVoiceBalanceResult(null);
-    setVoiceSummaryResult(null);
-    setVoiceTodayUdhaarReport(null);
-    setVoiceOutstandingReport(null);
+    resetVoiceDisplayResults();
 
     try {
       const res = await voiceApi.parse(trimmed);
+      if (reqSeq !== voiceRequestSeqRef.current) return;
+
       const parsed = res.data;
 
       setPendingVoice({
@@ -431,25 +516,118 @@ function BolKhataScreen() {
 
       if (parsed.intent === 'CHECK_BALANCE' && parsed.customer && !parsed.needsClarification) {
         await fetchAndSpeakBalance(parsed.customer.id);
-      } else if (parsed.intent === 'TODAY_SUMMARY') {
+      } else if (
+        parsed.intent === 'GET_INITIAL_UDHAAR' &&
+        parsed.customer &&
+        !parsed.needsClarification
+      ) {
+        const resolvedRes = await voiceApi.resolveClarification({
+          originalInput: trimmed,
+          selectedOptionId: 'direct_initial_udhaar',
+          intent: 'GET_INITIAL_UDHAAR',
+          parameters: { customerId: parsed.customer.id, customerName: parsed.customer.name },
+        });
+        if (reqSeq !== voiceRequestSeqRef.current) return;
+        applyClarificationResolution(resolvedRes.data, trimmed);
+      } else if (
+        parsed.intent === 'GET_CUSTOMER_TRANSACTIONS' &&
+        parsed.customer &&
+        !parsed.needsClarification
+      ) {
+        const resolvedRes = await voiceApi.resolveClarification({
+          originalInput: trimmed,
+          selectedOptionId: 'direct_customer_transactions',
+          intent: 'GET_CUSTOMER_TRANSACTIONS',
+          parameters: { customerId: parsed.customer.id, customerName: parsed.customer.name },
+        });
+        if (reqSeq !== voiceRequestSeqRef.current) return;
+        applyClarificationResolution(resolvedRes.data, trimmed);
+      } else if (parsed.intent === 'TODAY_SUMMARY' && !parsed.needsClarification) {
         await fetchAndSpeakSummary();
-      } else if (parsed.intent === 'TODAY_UDHAAR_CUSTOMERS') {
+      } else if (parsed.intent === 'TODAY_UDHAAR_CUSTOMERS' && !parsed.needsClarification) {
         await fetchAndSpeakTodayUdhaarCustomers();
-      } else if (parsed.intent === 'ALL_OUTSTANDING_CUSTOMERS') {
+      } else if (parsed.intent === 'ALL_OUTSTANDING_CUSTOMERS' && !parsed.needsClarification) {
         await fetchAndSpeakOutstandingCustomers();
       } else if (parsed.needsClarification && parsed.clarificationQuestion) {
         Speech.speak(parsed.clarificationQuestion, { language: 'hi-IN' });
       }
     } catch (err: any) {
+      if (reqSeq !== voiceRequestSeqRef.current) return;
       setVoiceError(err?.message || 'Voice command parse nahi ho paya.');
     } finally {
-      setIsProcessingVoice(false);
+      if (reqSeq === voiceRequestSeqRef.current) {
+        setIsProcessingVoice(false);
+      }
+    }
+  };
+
+  // POST /api/voice/resolve-clarification when user taps one of the 3 suggestion cards
+  const handleSelectClarificationOption = async (option: VoiceClarificationOption) => {
+    if (!pendingVoice || isResolvingClarification) return;
+
+    const reqSeq = ++voiceRequestSeqRef.current;
+    const originalText = pendingVoice.originalText;
+
+    setSelectedClarificationOptionId(option.id);
+    setIsResolvingClarification(true);
+    setVoiceError(null);
+
+    try {
+      const res = await voiceApi.resolveClarification({
+        originalInput: originalText,
+        selectedOptionId: option.id,
+        intent: option.intent,
+        parameters: option.parameters,
+      });
+
+      if (reqSeq !== voiceRequestSeqRef.current) return;
+      applyClarificationResolution(res.data, originalText);
+    } catch (err: any) {
+      if (reqSeq !== voiceRequestSeqRef.current) return;
+      setSelectedClarificationOptionId(null);
+      setVoiceError(
+        err?.message || 'Option execute nahi ho paya. Kripya dobara try karein.'
+      );
+    } finally {
+      if (reqSeq === voiceRequestSeqRef.current) {
+        setIsResolvingClarification(false);
+      }
     }
   };
 
   // Candidate selection for duplicate customer names
   const handleSelectCandidate = async (candidate: VoiceCustomerCandidate) => {
-    if (!pendingVoice) return;
+    if (!pendingVoice || isResolvingClarification) return;
+
+    if (
+      pendingVoice.parsed.intent === 'GET_INITIAL_UDHAAR' ||
+      pendingVoice.parsed.intent === 'GET_CUSTOMER_TRANSACTIONS'
+    ) {
+      const reqSeq = ++voiceRequestSeqRef.current;
+      setIsResolvingClarification(true);
+      setVoiceError(null);
+      try {
+        const res = await voiceApi.resolveClarification({
+          originalInput: pendingVoice.originalText,
+          selectedOptionId: 'candidate_resolution',
+          intent: pendingVoice.parsed.intent,
+          parameters: {
+            customerId: candidate.id,
+            customerName: candidate.name,
+          },
+        });
+        if (reqSeq !== voiceRequestSeqRef.current) return;
+        applyClarificationResolution(res.data, pendingVoice.originalText);
+      } catch (err: any) {
+        if (reqSeq !== voiceRequestSeqRef.current) return;
+        setVoiceError(err?.message || 'Customer record fetch nahi ho paya.');
+      } finally {
+        if (reqSeq === voiceRequestSeqRef.current) {
+          setIsResolvingClarification(false);
+        }
+      }
+      return;
+    }
 
     if (pendingVoice.parsed.intent === 'REPAY_FULL_BALANCE') {
       try {
@@ -529,6 +707,8 @@ function BolKhataScreen() {
     setVoiceText('');
     setPendingVoice(null);
     setVoiceError(null);
+    setSelectedClarificationOptionId(null);
+    setIsResolvingClarification(false);
     setVoiceInputKey((prev) => prev + 1);
   };
 
@@ -933,13 +1113,13 @@ function BolKhataScreen() {
                     Keyboard.dismiss();
                     inputRef.current?.blur();
                     inputRef.current?.clear();
+                    voiceRequestSeqRef.current += 1;
                     setVoiceText('');
                     setPendingVoice(null);
                     setVoiceError(null);
-                    setVoiceBalanceResult(null);
-                    setVoiceSummaryResult(null);
-                    setVoiceTodayUdhaarReport(null);
-                    setVoiceOutstandingReport(null);
+                    setSelectedClarificationOptionId(null);
+                    setIsResolvingClarification(false);
+                    resetVoiceDisplayResults();
                     setVoiceInputKey((prev) => prev + 1);
                   }}
                 >
@@ -973,7 +1153,7 @@ function BolKhataScreen() {
               </View>
             ) : null}
 
-            {/* Clarification / Candidate Selection Card */}
+            {/* Clarification / Interactive AI Options / Candidate Selection Card */}
             {pendingVoice &&
               !canConfirmPending &&
               !canConfirmCreateCustomer &&
@@ -981,21 +1161,65 @@ function BolKhataScreen() {
               !voiceBalanceResult &&
               !voiceSummaryResult &&
               !voiceTodayUdhaarReport &&
-              !voiceOutstandingReport ? (
+              !voiceOutstandingReport &&
+              !voiceInitialUdhaarResult &&
+              !voiceCustomerLedgerResult ? (
               <View style={styles.confirmCard}>
                 <View style={styles.confirmTop}>
                   <Text style={styles.confirmHeading}>Clarification Zaroori Hai</Text>
                   <View style={[styles.pillBadge, { backgroundColor: '#FEF3C7' }]}>
                     <Text style={[styles.pillText, { color: '#B45309' }]}>
-                      {pendingVoice.parsed.intent}
+                      {pendingVoice.parsed.options && pendingVoice.parsed.options.length > 0
+                        ? 'CHOOSE OPTION'
+                        : pendingVoice.parsed.intent}
                     </Text>
                   </View>
                 </View>
 
                 <Text style={styles.clarificationText}>
                   {pendingVoice.parsed.clarificationQuestion ||
-                    'Kripya command clearly dobara bolein.'}
+                    'Kripya neeche diye gaye options mein se ek select karein:'}
                 </Text>
+
+                {pendingVoice.parsed.options &&
+                  pendingVoice.parsed.options.length > 0 &&
+                  !pendingVoice.parsed.customerCandidates ? (
+                  <View style={styles.candidateList}>
+                    <Text style={styles.candidateTitle}>
+                      Aap kya dekhna ya karna chahte hain?
+                    </Text>
+                    {pendingVoice.parsed.options.map((opt) => {
+                      const isSelected = selectedClarificationOptionId === opt.id;
+                      return (
+                        <TouchableOpacity
+                          key={opt.id}
+                          style={[
+                            styles.optionCard,
+                            isSelected && styles.optionCardSelected,
+                            isResolvingClarification && !isSelected && { opacity: 0.65 },
+                          ]}
+                          activeOpacity={0.85}
+                          disabled={isResolvingClarification}
+                          onPress={() => handleSelectClarificationOption(opt)}
+                        >
+                          <View style={{ flex: 1, marginRight: 10 }}>
+                            <Text style={styles.optionTitle}>{opt.title}</Text>
+                            <Text style={styles.optionDesc}>{opt.description}</Text>
+                          </View>
+                          {isSelected && isResolvingClarification ? (
+                            <ActivityIndicator size="small" color="#2563EB" />
+                          ) : (
+                            <Ionicons
+                              name="chevron-forward"
+                              size={18}
+                              color={isSelected ? '#2563EB' : '#64748B'}
+                            />
+                          )}
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                ) : null}
 
                 {pendingVoice.parsed.customerCandidates &&
                   pendingVoice.parsed.customerCandidates.length > 0 ? (
@@ -1005,6 +1229,7 @@ function BolKhataScreen() {
                       <TouchableOpacity
                         key={cand.id}
                         style={styles.candidateBtn}
+                        disabled={isResolvingClarification}
                         onPress={() => handleSelectCandidate(cand)}
                       >
                         <View>
@@ -1340,6 +1565,146 @@ function BolKhataScreen() {
                   <Text style={styles.secondaryCardBtnText}>
                     Open Full Ledger
                   </Text>
+                </TouchableOpacity>
+              </View>
+            ) : null}
+
+            {/* GET_INITIAL_UDHAAR PostgreSQL Result Card */}
+            {voiceInitialUdhaarResult ? (
+              <View style={styles.confirmCard}>
+                <View style={styles.confirmTop}>
+                  <Text style={styles.confirmHeading}>
+                    {voiceInitialUdhaarResult.customer.name}
+                  </Text>
+                  <View style={[styles.pillBadge, { backgroundColor: '#FEF2F2' }]}>
+                    <Text style={[styles.pillText, { color: '#DC2626' }]}>INITIAL UDHAAR</Text>
+                  </View>
+                </View>
+
+                {voiceInitialUdhaarResult.initialUdhaar ? (
+                  <View style={styles.detailGrid}>
+                    <View style={styles.detailRow}>
+                      <Text style={styles.detailKey}>First Udhaar</Text>
+                      <Text style={[styles.detailVal, { color: getTxColor('UDHAAR') }]}>
+                        {formatSignedTxAmount(
+                          'UDHAAR',
+                          voiceInitialUdhaarResult.initialUdhaar.signedAmount ??
+                            voiceInitialUdhaarResult.initialUdhaar.amount
+                        )}
+                      </Text>
+                    </View>
+                    <View style={styles.detailRow}>
+                      <Text style={styles.detailKey}>Date</Text>
+                      <Text style={styles.detailVal}>
+                        {formatDateTime(voiceInitialUdhaarResult.initialUdhaar.createdAt)}
+                      </Text>
+                    </View>
+                    <View style={styles.detailRow}>
+                      <Text style={styles.detailKey}>Note</Text>
+                      <Text style={[styles.detailVal, { maxWidth: '62%' }]} numberOfLines={2}>
+                        {voiceInitialUdhaarResult.initialUdhaar.description ||
+                          voiceInitialUdhaarResult.initialUdhaar.originalText ||
+                          'Initial udhaar'}
+                      </Text>
+                    </View>
+                    <View style={[styles.detailRow, { borderBottomWidth: 0 }]}>
+                      <Text style={styles.detailKey}>Current Outstanding</Text>
+                      <Text style={[styles.detailVal, styles.amountHighlight]}>
+                        ₹{formatINR(voiceInitialUdhaarResult.outstandingBalance)}
+                      </Text>
+                    </View>
+                  </View>
+                ) : (
+                  <View style={styles.emptyCard}>
+                    <Text style={styles.emptyText}>
+                      {voiceInitialUdhaarResult.customer.name} ka abhi koi udhaar record nahi hai.
+                    </Text>
+                  </View>
+                )}
+
+                <TouchableOpacity
+                  style={styles.secondaryCardBtn}
+                  onPress={() => openCustomerLedger(voiceInitialUdhaarResult.customer.id)}
+                >
+                  <Ionicons name="receipt-outline" size={16} color="#2563EB" />
+                  <Text style={styles.secondaryCardBtnText}>Open Full Ledger</Text>
+                </TouchableOpacity>
+              </View>
+            ) : null}
+
+            {/* GET_CUSTOMER_TRANSACTIONS PostgreSQL Result Card */}
+            {voiceCustomerLedgerResult ? (
+              <View style={styles.confirmCard}>
+                <View style={styles.confirmTop}>
+                  <Text style={styles.confirmHeading}>
+                    {voiceCustomerLedgerResult.customer.name}
+                  </Text>
+                  <View style={[styles.pillBadge, { backgroundColor: '#EFF6FF' }]}>
+                    <Text style={[styles.pillText, { color: '#2563EB' }]}>
+                      {voiceCustomerLedgerResult.transactions.length} ENTRIES
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={styles.detailGrid}>
+                  <View style={styles.detailRow}>
+                    <Text style={styles.detailKey}>Total Udhaar</Text>
+                    <Text style={[styles.detailVal, { color: '#DC2626' }]}>
+                      ₹{formatINR(voiceCustomerLedgerResult.totalUdhaar)}
+                    </Text>
+                  </View>
+                  <View style={styles.detailRow}>
+                    <Text style={styles.detailKey}>Total Jama</Text>
+                    <Text style={[styles.detailVal, { color: '#16A34A' }]}>
+                      ₹{formatINR(voiceCustomerLedgerResult.totalJama)}
+                    </Text>
+                  </View>
+                  <View style={[styles.detailRow, { borderBottomWidth: 0 }]}>
+                    <Text style={styles.detailKey}>Outstanding Balance</Text>
+                    <Text style={[styles.detailVal, styles.amountHighlight]}>
+                      ₹{formatINR(voiceCustomerLedgerResult.outstandingBalance)}
+                    </Text>
+                  </View>
+                </View>
+
+                {voiceCustomerLedgerResult.transactions.length === 0 ? (
+                  <View style={[styles.emptyCard, { marginTop: 10 }]}>
+                    <Text style={styles.emptyText}>
+                      Is customer ka abhi koi transaction nahi hai.
+                    </Text>
+                  </View>
+                ) : (
+                  <View style={{ marginTop: 8 }}>
+                    {voiceCustomerLedgerResult.transactions.slice(0, 6).map((tx) => (
+                      <View key={tx.id} style={styles.ledgerRow}>
+                        <View style={{ flex: 1, marginRight: 12 }}>
+                          <Text style={styles.customerName}>{tx.type}</Text>
+                          <Text style={styles.customerItem}>
+                            {tx.description || tx.originalText || 'Entry'}
+                          </Text>
+                          <Text style={styles.customerTime}>
+                            {formatDateTime(tx.createdAt)}
+                          </Text>
+                        </View>
+                        <Text
+                          style={[
+                            styles.balanceAmt,
+                            { color: getTxColor(tx.type), flexShrink: 0, textAlign: 'right' },
+                          ]}
+                        >
+                          {formatSignedTxAmount(tx.type, tx.signedAmount ?? tx.amount)}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                )}
+
+                <TouchableOpacity
+                  style={styles.secondaryCardBtn}
+                  onPress={() => openCustomerLedger(voiceCustomerLedgerResult.customer.id)}
+                >
+                  <Ionicons name="receipt-outline" size={16} color="#2563EB" />
+                  <Text style={styles.secondaryCardBtnText}>Open Full Ledger</Text>
                 </TouchableOpacity>
               </View>
             ) : null}
@@ -2246,6 +2611,33 @@ const styles = StyleSheet.create({
   },
   candidateName: { fontSize: 14, fontFamily: 'JakartaBold', color: '#0F172A' },
   candidatePhone: { fontSize: 12, fontFamily: 'JakartaRegular', color: '#64748B' },
+  optionCard: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  optionCardSelected: {
+    backgroundColor: '#EFF6FF',
+    borderColor: '#2563EB',
+  },
+  optionTitle: {
+    fontSize: 14,
+    fontFamily: 'JakartaBold',
+    color: '#0F172A',
+  },
+  optionDesc: {
+    fontSize: 12,
+    fontFamily: 'JakartaRegular',
+    color: '#64748B',
+    marginTop: 2,
+    lineHeight: 17,
+  },
   detailGrid: {
     backgroundColor: '#F8FAFC',
     borderRadius: 12,

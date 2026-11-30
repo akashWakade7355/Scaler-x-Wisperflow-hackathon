@@ -7,6 +7,9 @@ export type VoiceIntent =
   | 'RECORD_REPAYMENT'
   | 'REPAY_FULL_BALANCE'
   | 'CHECK_BALANCE'
+  | 'GET_CUSTOMER_BALANCE'
+  | 'GET_INITIAL_UDHAAR'
+  | 'GET_CUSTOMER_TRANSACTIONS'
   | 'TODAY_SUMMARY'
   | 'TODAY_UDHAAR_CUSTOMERS'
   | 'ALL_OUTSTANDING_CUSTOMERS'
@@ -69,7 +72,26 @@ export interface VoiceCustomerCandidate {
   phone: string | null;
 }
 
+export interface VoiceClarificationParameters {
+  customerId?: number | null;
+  customerName?: string | null;
+  amount?: string | null;
+  transactionType?: TransactionType | null;
+  description?: string | null;
+}
+
+export interface VoiceClarificationOption {
+  id: string;
+  title: string;
+  description: string;
+  intent: VoiceIntent;
+  parameters: VoiceClarificationParameters;
+}
+
 export interface VoiceParseResult {
+  status?: 'clarification_required' | 'confirmation_required' | 'ready';
+  originalInput?: string;
+  identifiedCustomer?: string | null;
   intent: VoiceIntent;
   customer: {
     id: number;
@@ -86,7 +108,75 @@ export interface VoiceParseResult {
   requiresConfirmation: boolean;
   needsClarification: boolean;
   clarificationQuestion: string | null;
+  options?: VoiceClarificationOption[];
 }
+
+export interface InitialUdhaarReport {
+  customer: CustomerRecord;
+  initialUdhaar: {
+    id: number;
+    customerId: number;
+    type: TransactionType;
+    amount: string;
+    signedAmount: string;
+    description: string | null;
+    originalText: string | null;
+    createdAt: string;
+  } | null;
+  totalUdhaar: string;
+  totalJama: string;
+  outstandingBalance: string;
+}
+
+export type VoiceClarificationResolution =
+  | {
+      status: 'resolved';
+      selectedOptionId: string;
+      intent: VoiceIntent;
+      resultType: 'CUSTOMER_BALANCE';
+      data: CustomerBalance;
+    }
+  | {
+      status: 'resolved';
+      selectedOptionId: string;
+      intent: VoiceIntent;
+      resultType: 'INITIAL_UDHAAR';
+      data: InitialUdhaarReport;
+    }
+  | {
+      status: 'resolved';
+      selectedOptionId: string;
+      intent: VoiceIntent;
+      resultType: 'CUSTOMER_LEDGER';
+      data: CustomerLedger;
+    }
+  | {
+      status: 'resolved';
+      selectedOptionId: string;
+      intent: VoiceIntent;
+      resultType: 'TODAY_SUMMARY';
+      data: DashboardSummary;
+    }
+  | {
+      status: 'resolved';
+      selectedOptionId: string;
+      intent: VoiceIntent;
+      resultType: 'TODAY_UDHAAR_CUSTOMERS';
+      data: TodayUdhaarCustomersReport;
+    }
+  | {
+      status: 'resolved';
+      selectedOptionId: string;
+      intent: VoiceIntent;
+      resultType: 'ALL_OUTSTANDING_CUSTOMERS';
+      data: OutstandingCustomersReport;
+    }
+  | {
+      status: 'confirmation_required' | 'clarification_required';
+      selectedOptionId: string;
+      intent: VoiceIntent;
+      parsed: VoiceParseResult;
+    };
 
 export interface DashboardSummary {
   totalOutstanding: string;
@@ -230,6 +320,21 @@ export const voiceApi = {
       body: JSON.stringify({ text }),
       timeoutMs: 25000,
     }),
+
+  resolveClarification: (input: {
+    originalInput?: string;
+    selectedOptionId: string;
+    intent: VoiceIntent;
+    parameters?: VoiceClarificationParameters;
+  }) =>
+    apiRequest<ApiResponse<VoiceClarificationResolution>>(
+      '/api/voice/resolve-clarification',
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+        timeoutMs: 20000,
+      }
+    ),
 };
 
 export const dashboardApi = {

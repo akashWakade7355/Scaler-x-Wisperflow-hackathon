@@ -201,6 +201,44 @@ async function getCustomerLedger(rawId) {
   };
 }
 
+/**
+ * Retrieve a customer's first (initial) UDHAAR transaction along with current balance totals.
+ */
+async function getInitialUdhaarTransaction(rawId) {
+  const customer = await getCustomerById(rawId);
+
+  const [firstUdhaar, summary] = await Promise.all([
+    prisma.transaction.findFirst({
+      where: { customerId: customer.id, type: "UDHAAR" },
+      select: {
+        id: true,
+        customerId: true,
+        type: true,
+        amount: true,
+        description: true,
+        originalText: true,
+        createdAt: true,
+      },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    }),
+    computeCustomerBalance(prisma, customer.id),
+  ]);
+
+  return {
+    customer,
+    initialUdhaar: firstUdhaar
+      ? {
+          ...firstUdhaar,
+          amount: new Prisma.Decimal(firstUdhaar.amount).abs().toFixed(2),
+          signedAmount: formatSignedAmount(firstUdhaar.type, firstUdhaar.amount),
+        }
+      : null,
+    totalUdhaar: summary.totalUdhaar,
+    totalJama: summary.totalJama,
+    outstandingBalance: summary.outstandingBalance,
+  };
+}
+
 module.exports = {
   createHttpError,
   parseCustomerId,
@@ -211,4 +249,5 @@ module.exports = {
   getCustomerById,
   getCustomerBalance,
   getCustomerLedger,
+  getInitialUdhaarTransaction,
 };
