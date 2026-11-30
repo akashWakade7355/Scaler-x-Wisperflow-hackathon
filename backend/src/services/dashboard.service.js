@@ -270,6 +270,7 @@ async function getOutstandingCustomers() {
 }
 
 module.exports = {
+  getTodayBoundsIST,
   getDashboardSummary,
   getRecentTransactions,
   getTodayUdhaarCustomers,

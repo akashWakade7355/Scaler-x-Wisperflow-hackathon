@@ -7,6 +7,7 @@ const {
   formatSignedAmount,
   computeCustomerBalance,
 } = require("./customer.service");
+const { getTodayBoundsIST } = require("./dashboard.service");
 
 const TRANSACTION_SELECT = {
   id: true,
@@ -162,9 +163,9 @@ async function repayFullBalance({
 }
 
 /**
- * Retrieve transactions sorted newest first, with optional customerId and type filters.
+ * Retrieve transactions sorted newest first, with optional customerId, type, and period ("today" in Asia/Kolkata) filters.
  */
-async function getTransactions({ customerId, type }) {
+async function getTransactions({ customerId, type, period }) {
   const where = {};
 
   if (customerId !== undefined) {
@@ -173,6 +174,14 @@ async function getTransactions({ customerId, type }) {
 
   if (type !== undefined) {
     where.type = type;
+  }
+
+  if (period === "today") {
+    const { start, end } = getTodayBoundsIST();
+    where.createdAt = {
+      gte: start,
+      lt: end,
+    };
   }
 
   const transactions = await prisma.transaction.findMany({

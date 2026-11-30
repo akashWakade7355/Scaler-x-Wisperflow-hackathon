@@ -3,9 +3,11 @@ import {
   TransactionRecord,
   TransactionType,
 } from '../services/bolKhataApi';
-import { formatDateTime, formatINR } from './format';
+import { formatDateTime, formatINR, formatSignedTxAmount } from './format';
 
-export type DashboardFilter = 'RECENT' | 'ALL' | 'UDHAAR' | 'JAMA';
+export type DashboardFilter = 'TODAY' | 'ALL' | 'UDHAAR' | 'JAMA';
+
+const IST_TIMEZONE = 'Asia/Kolkata';
 
 export interface SearchableTransaction {
   id: number;
@@ -17,6 +19,31 @@ export interface SearchableTransaction {
   description: string | null;
   originalText?: string | null;
   createdAt: string;
+}
+
+/**
+ * Format a Date as YYYY-MM-DD in the Asia/Kolkata timezone.
+ */
+export function getISTDateString(date: Date = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: IST_TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+}
+
+/**
+ * Return true when an ISO timestamp falls on the current Asia/Kolkata calendar date.
+ */
+export function isTodayIST(
+  isoString?: string | null,
+  now: Date = new Date()
+): boolean {
+  if (!isoString) return false;
+  const parsed = new Date(isoString);
+  if (Number.isNaN(parsed.getTime())) return false;
+  return getISTDateString(parsed) === getISTDateString(now);
 }
 
 /**
@@ -55,7 +82,7 @@ export function matchesTransactionSearch(
 
   const formattedAmount = formatINR(tx.amount);
   const sign = tx.type === 'UDHAAR' ? '-' : '+';
-  const signedFormattedAmount = `${sign}₹${formattedAmount}`;
+  const signedFormattedAmount = formatSignedTxAmount(tx.type, tx.signedAmount ?? tx.amount);
   const signedDecimal = tx.signedAmount || `${sign}${tx.amount}`;
 
   const searchableValues = [
@@ -79,25 +106,32 @@ export function matchesTransactionSearch(
 }
 
 /**
- * Return transactions belonging strictly to the selected dashboard tab, filtered by the active search query.
+ * Return transactions belonging strictly to the selected dashboard tab, sorted newest first and filtered by search query.
  */
 export function getVisibleDashboardTransactions({
   filter,
-  recentTransactions,
-  filteredTransactions,
+  transactions,
   query,
+  now = new Date(),
 }: {
   filter: DashboardFilter;
-  recentTransactions: RecentTransaction[];
-  filteredTransactions: TransactionRecord[];
+  transactions: Array<RecentTransaction | TransactionRecord>;
   query: string;
+  now?: Date;
 }): SearchableTransaction[] {
-  const scopedList: SearchableTransaction[] =
-    filter === 'RECENT'
-      ? recentTransactions.slice(0, 10).map(normalizeDashboardTransaction)
-      : filteredTransactions
-          .map(normalizeDashboardTransaction)
-          .filter((tx) => (filter === 'ALL' ? true : tx.type === filter));
+  const scopedList = transactions
+    .map(normalizeDashboardTransaction)
+    .filter((tx) => {
+      if (filter === 'TODAY') return isTodayIST(tx.createdAt, now);
+      if (filter === 'UDHAAR') return tx.type === 'UDHAAR';
+      if (filter === 'JAMA') return tx.type === 'JAMA';
+      return true;
+    })
+    .sort((a, b) => {
+      const diff =
+        new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      return diff !== 0 ? diff : b.id - a.id;
+    });
 
   if (!query.trim()) {
     return scopedList;
@@ -113,7 +147,7 @@ export function getEmptyTransactionsMessage(
   filter: DashboardFilter,
   backendOnline: boolean
 ): string {
-  if (!backendOnline && filter === 'RECENT') {
+  if (!backendOnline && filter === 'TODAY') {
     return 'Backend offline hai.';
   }
   if (filter === 'UDHAAR') {

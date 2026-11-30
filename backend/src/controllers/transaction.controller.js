@@ -92,6 +92,14 @@ const listTransactionsQuerySchema = z.object({
     .refine((val) => val === undefined || val === "UDHAAR" || val === "JAMA", {
       message: "Transaction type filter must be UDHAAR or JAMA",
     }),
+  period: z
+    .string()
+    .trim()
+    .optional()
+    .transform((val) => (val === "" ? undefined : val))
+    .refine((val) => val === undefined || val === "today", {
+      message: "Period filter must be today",
+    }),
 });
 
 async function recordTransaction(req, res, next) {
@@ -126,6 +134,7 @@ async function getTransactions(req, res, next) {
 
     const filters = {
       type: parsed.data.type,
+      period: parsed.data.period,
     };
 
     if (parsed.data.customerId !== undefined) {

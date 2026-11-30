@@ -41,7 +41,6 @@ import {
   DashboardSummary,
   TodayUdhaarCustomersReport,
   OutstandingCustomersReport,
-  RecentTransaction,
   TransactionRecord,
   TransactionType,
   VoiceParseResult,
@@ -50,7 +49,9 @@ import {
 import {
   formatINR,
   formatDateTime,
+  formatSignedTxAmount,
   generateIdempotencyKey,
+  getTxColor,
 } from './src/utils/format';
 import {
   DashboardFilter,
@@ -70,18 +71,6 @@ interface PendingVoiceState {
   createdCustomerForRetry?: CustomerRecord | null;
   partialFailureMessage?: string | null;
 }
-
-const getTxColor = (type: TransactionType) =>
-  type === 'UDHAAR' ? '#DC2626' : '#16A34A';
-
-const formatSignedTxAmount = (
-  type: TransactionType,
-  amount: string | number | null | undefined
-) => {
-  const magnitude = Math.abs(Number(amount ?? 0));
-  const prefix = type === 'UDHAAR' ? '-' : '+';
-  return `${prefix}₹${formatINR(Number.isFinite(magnitude) ? magnitude : 0)}`;
-};
 
 function BolKhataScreen() {
   const insets = useSafeAreaInsets();
@@ -140,9 +129,8 @@ function BolKhataScreen() {
 
   // Dashboard state
   const [dashboardSummary, setDashboardSummary] = useState<DashboardSummary | null>(null);
-  const [recentTransactions, setRecentTransactions] = useState<RecentTransaction[]>([]);
-  const [filteredTransactions, setFilteredTransactions] = useState<TransactionRecord[]>([]);
-  const [dashboardFilter, setDashboardFilter] = useState<DashboardFilter>('RECENT');
+  const [dashboardTransactions, setDashboardTransactions] = useState<TransactionRecord[]>([]);
+  const [dashboardFilter, setDashboardFilter] = useState<DashboardFilter>('TODAY');
   const [txSearchQuery, setTxSearchQuery] = useState('');
   const [isLoadingDashboardList, setIsLoadingDashboardList] = useState(false);
 
@@ -150,11 +138,10 @@ function BolKhataScreen() {
     () =>
       getVisibleDashboardTransactions({
         filter: dashboardFilter,
-        recentTransactions,
-        filteredTransactions,
+        transactions: dashboardTransactions,
         query: txSearchQuery,
       }),
-    [dashboardFilter, recentTransactions, filteredTransactions, txSearchQuery]
+    [dashboardFilter, dashboardTransactions, txSearchQuery]
   );
 
   const loadCustomersWithBalances = useCallback(async (query?: string) => {
@@ -178,15 +165,14 @@ function BolKhataScreen() {
   const loadDashboardTransactions = useCallback(async (filter: DashboardFilter) => {
     setIsLoadingDashboardList(true);
     try {
-      if (filter === 'RECENT') {
-        const res = await dashboardApi.getRecentTransactions();
-        setRecentTransactions(res.data || []);
-      } else {
-        const res = await transactionApi.list(
-          filter === 'ALL' ? undefined : { type: filter }
-        );
-        setFilteredTransactions(res.data || []);
-      }
+      const res = await transactionApi.list(
+        filter === 'TODAY'
+          ? { period: 'today' }
+          : filter === 'ALL'
+            ? undefined
+            : { type: filter }
+      );
+      setDashboardTransactions(res.data || []);
     } finally {
       setIsLoadingDashboardList(false);
     }
@@ -505,7 +491,7 @@ function BolKhataScreen() {
       clarificationQuestion:
         (pendingVoice.parsed.intent === 'ADD_CREDIT' ||
           pendingVoice.parsed.intent === 'RECORD_REPAYMENT') &&
-        !pendingVoice.parsed.amount
+          !pendingVoice.parsed.amount
           ? 'Amount missing hai. Kripya amount batayein.'
           : null,
     };
@@ -581,8 +567,7 @@ function BolKhataScreen() {
       }
 
       Speech.speak(
-        `${selectedCustomer.name} ke ${txRes.data.amount} rupaye ${
-          txRes.data.type === 'UDHAAR' ? 'udhaar' : 'jama'
+        `${selectedCustomer.name} ke ${txRes.data.amount} rupaye ${txRes.data.type === 'UDHAAR' ? 'udhaar' : 'jama'
         } likh liye gaye hain.`,
         { language: 'hi-IN' }
       );
@@ -687,14 +672,14 @@ function BolKhataScreen() {
           setPendingVoice((prev) =>
             prev
               ? {
-                  ...prev,
-                  selectedCustomer: {
-                    id: targetCustomer!.id,
-                    name: targetCustomer!.name,
-                  },
-                  createdCustomerForRetry: targetCustomer,
-                  partialFailureMessage: partialMsg,
-                }
+                ...prev,
+                selectedCustomer: {
+                  id: targetCustomer!.id,
+                  name: targetCustomer!.name,
+                },
+                createdCustomerForRetry: targetCustomer,
+                partialFailureMessage: partialMsg,
+              }
               : null
           );
           setVoiceError(partialMsg);
@@ -944,6 +929,9 @@ function BolKhataScreen() {
               <Text style={styles.sectionTitle}>Bol Kar Entry Karein</Text>
               <Text style={styles.graceBadge}>Gemini AI Parser</Text>
             </View>
+            <Text style={[styles.sectionTitle, { marginTop: 4 }]}>
+              Bol Kar Entry Karein
+            </Text>
             <Text style={styles.helperText}>
               Box par tap karein aur Wispr Flow mic se Hindi/Hinglish/English mein bolein:
             </Text>
@@ -1065,13 +1053,13 @@ function BolKhataScreen() {
 
             {/* Clarification / Candidate Selection Card */}
             {pendingVoice &&
-            !canConfirmPending &&
-            !canConfirmCreateCustomer &&
-            !canConfirmRepayFull &&
-            !voiceBalanceResult &&
-            !voiceSummaryResult &&
-            !voiceTodayUdhaarReport &&
-            !voiceOutstandingReport ? (
+              !canConfirmPending &&
+              !canConfirmCreateCustomer &&
+              !canConfirmRepayFull &&
+              !voiceBalanceResult &&
+              !voiceSummaryResult &&
+              !voiceTodayUdhaarReport &&
+              !voiceOutstandingReport ? (
               <View style={styles.confirmCard}>
                 <View style={styles.confirmTop}>
                   <Text style={styles.confirmHeading}>Clarification Zaroori Hai</Text>
@@ -1088,7 +1076,7 @@ function BolKhataScreen() {
                 </Text>
 
                 {pendingVoice.parsed.customerCandidates &&
-                pendingVoice.parsed.customerCandidates.length > 0 ? (
+                  pendingVoice.parsed.customerCandidates.length > 0 ? (
                   <View style={styles.candidateList}>
                     <Text style={styles.candidateTitle}>Customer Select Karein:</Text>
                     {pendingVoice.parsed.customerCandidates.map((cand) => (
@@ -1112,7 +1100,7 @@ function BolKhataScreen() {
                 ) : null}
 
                 {pendingVoice.parsed.customerCandidates &&
-                pendingVoice.parsed.customerCandidates.length === 0 ? (
+                  pendingVoice.parsed.customerCandidates.length === 0 ? (
                   <TouchableOpacity
                     style={[styles.addCustBtn, { marginTop: 12, alignSelf: 'flex-start' }]}
                     onPress={() => setIsAddModalVisible(true)}
@@ -1185,7 +1173,7 @@ function BolKhataScreen() {
                     </View>
                   ) : null}
                   {pendingVoice.parsed.initialUdhaarAmount &&
-                  pendingVoice.parsed.description ? (
+                    pendingVoice.parsed.description ? (
                     <View style={[styles.detailRow, { borderBottomWidth: 0 }]}>
                       <Text style={styles.detailKey}>Description</Text>
                       <Text style={[styles.detailVal, { maxWidth: '62%' }]} numberOfLines={2}>
@@ -1221,8 +1209,8 @@ function BolKhataScreen() {
                       {isSavingTx
                         ? 'Saving...'
                         : pendingVoice.createdCustomerForRetry
-                        ? 'Retry Initial Udhaar'
-                        : 'Confirm & Create'}
+                          ? 'Retry Initial Udhaar'
+                          : 'Confirm & Create'}
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -1792,7 +1780,7 @@ function BolKhataScreen() {
               showsHorizontalScrollIndicator={false}
               style={{ marginBottom: 12 }}
             >
-              {(['RECENT', 'ALL', 'UDHAAR', 'JAMA'] as DashboardFilter[]).map((filter) => (
+              {(['TODAY', 'ALL', 'UDHAAR', 'JAMA'] as DashboardFilter[]).map((filter) => (
                 <TouchableOpacity
                   key={filter}
                   style={[
@@ -1807,11 +1795,11 @@ function BolKhataScreen() {
                       dashboardFilter === filter && styles.filterChipTextActive,
                     ]}
                   >
-                    {filter === 'RECENT'
-                      ? 'Recent (10)'
+                    {filter === 'TODAY'
+                      ? 'Today'
                       : filter === 'ALL'
-                      ? 'All'
-                      : filter}
+                        ? 'All'
+                        : filter}
                   </Text>
                 </TouchableOpacity>
               ))}
@@ -2021,9 +2009,9 @@ function BolKhataScreen() {
                           style={[
                             styles.typeToggleBtn,
                             manualTxType === t &&
-                              (t === 'UDHAAR'
-                                ? styles.typeToggleUdhaar
-                                : styles.typeToggleJama),
+                            (t === 'UDHAAR'
+                              ? styles.typeToggleUdhaar
+                              : styles.typeToggleJama),
                           ]}
                           onPress={() => setManualTxType(t)}
                         >

@@ -201,13 +201,20 @@ export const transactionApi = {
       body: JSON.stringify(input),
     }),
 
-  list: (filters?: { customerId?: number; type?: TransactionType }) => {
+  list: (filters?: {
+    customerId?: number;
+    type?: TransactionType;
+    period?: 'today';
+  }) => {
     const params = new URLSearchParams();
     if (filters?.customerId !== undefined) {
       params.set('customerId', String(filters.customerId));
     }
     if (filters?.type) {
       params.set('type', filters.type);
+    }
+    if (filters?.period) {
+      params.set('period', filters.period);
     }
     const qs = params.toString();
     return apiRequest<ApiResponse<TransactionRecord[]>>(

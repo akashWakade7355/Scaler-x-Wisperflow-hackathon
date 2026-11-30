@@ -30,6 +30,26 @@ export function formatDateTime(isoString?: string | null): string {
 }
 
 /**
+ * Return the standard UI colour for a transaction type: red for UDHAAR, green for JAMA.
+ */
+export function getTxColor(type: 'UDHAAR' | 'JAMA'): string {
+  return type === 'UDHAAR' ? '#DC2626' : '#16A34A';
+}
+
+/**
+ * Format a transaction amount in INR with the shopkeeper sign convention:
+ * '-' before UDHAAR (money out) and '+' before JAMA (money in).
+ */
+export function formatSignedTxAmount(
+  type: 'UDHAAR' | 'JAMA',
+  amount: string | number | null | undefined
+): string {
+  const magnitude = Math.abs(Number(amount ?? 0));
+  const prefix = type === 'UDHAAR' ? '-' : '+';
+  return `${prefix}₹${formatINR(Number.isFinite(magnitude) ? magnitude : 0)}`;
+}
+
+/**
  * Generate a unique idempotency key for a transaction submission attempt.
  */
 export function generateIdempotencyKey(): string {
