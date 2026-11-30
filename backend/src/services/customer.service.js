@@ -37,6 +37,16 @@ function parseCustomerId(rawId) {
 }
 
 /**
+ * Format a transaction amount with the shopkeeper sign convention:
+ * UDHAAR (credit given / money out) => negative, JAMA (repayment / money in) => positive.
+ */
+function formatSignedAmount(type, amount) {
+  const absDecimal = new Prisma.Decimal(amount).abs();
+  const prefix = type === "UDHAAR" ? "-" : "+";
+  return `${prefix}${absDecimal.toFixed(2)}`;
+}
+
+/**
  * Compute precise UDHAAR, JAMA, and outstanding balance using Prisma.Decimal.
  * Accepts either the global prisma client or an interactive transaction client (tx).
  */
@@ -185,7 +195,8 @@ async function getCustomerLedger(rawId) {
     outstandingBalance: summary.outstandingBalance,
     transactions: transactions.map((tx) => ({
       ...tx,
-      amount: new Prisma.Decimal(tx.amount).toFixed(2),
+      amount: new Prisma.Decimal(tx.amount).abs().toFixed(2),
+      signedAmount: formatSignedAmount(tx.type, tx.amount),
     })),
   };
 }
@@ -193,6 +204,7 @@ async function getCustomerLedger(rawId) {
 module.exports = {
   createHttpError,
   parseCustomerId,
+  formatSignedAmount,
   computeCustomerBalance,
   createCustomer,
   getCustomers,

@@ -4,6 +4,7 @@ const prisma = require("../config/prisma");
 const {
   createHttpError,
   parseCustomerId,
+  formatSignedAmount,
   computeCustomerBalance,
 } = require("./customer.service");
 
@@ -19,12 +20,13 @@ const TRANSACTION_SELECT = {
 };
 
 /**
- * Format transaction record with fixed 2-decimal string amount.
+ * Format transaction record with fixed 2-decimal magnitude and shopkeeper-signed amount.
  */
 function formatTransaction(tx) {
   return {
     ...tx,
-    amount: new Prisma.Decimal(tx.amount).toFixed(2),
+    amount: new Prisma.Decimal(tx.amount).abs().toFixed(2),
+    signedAmount: formatSignedAmount(tx.type, tx.amount),
   };
 }
 

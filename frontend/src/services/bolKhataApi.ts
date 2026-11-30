@@ -32,6 +32,7 @@ export interface CustomerLedgerTransaction {
   id: number;
   type: TransactionType;
   amount: string;
+  signedAmount?: string;
   description: string | null;
   originalText: string | null;
   createdAt: string;
@@ -50,6 +51,7 @@ export interface TransactionRecord {
   customerId: number;
   type: TransactionType;
   amount: string;
+  signedAmount?: string;
   description: string | null;
   originalText: string | null;
   idempotencyKey: string;
@@ -99,6 +101,7 @@ export interface RecentTransaction {
   customerName: string;
   type: TransactionType;
   amount: string;
+  signedAmount?: string;
   description: string | null;
   createdAt: string;
 }

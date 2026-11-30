@@ -1,5 +1,6 @@
 const { Prisma } = require("@prisma/client");
 const prisma = require("../config/prisma");
+const { formatSignedAmount } = require("./customer.service");
 
 const IST_TIMEZONE = "Asia/Kolkata";
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
@@ -105,7 +106,8 @@ async function getRecentTransactions() {
     customerId: tx.customerId,
     customerName: tx.customer.name,
     type: tx.type,
-    amount: new Prisma.Decimal(tx.amount).toFixed(2),
+    amount: new Prisma.Decimal(tx.amount).abs().toFixed(2),
+    signedAmount: formatSignedAmount(tx.type, tx.amount),
     description: tx.description,
     createdAt: tx.createdAt,
   }));

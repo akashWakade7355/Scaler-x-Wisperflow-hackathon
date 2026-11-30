@@ -69,6 +69,18 @@ interface PendingVoiceState {
 
 type DashboardFilter = 'RECENT' | 'ALL' | 'UDHAAR' | 'JAMA';
 
+const getTxColor = (type: TransactionType) =>
+  type === 'UDHAAR' ? '#DC2626' : '#16A34A';
+
+const formatSignedTxAmount = (
+  type: TransactionType,
+  amount: string | number | null | undefined
+) => {
+  const magnitude = Math.abs(Number(amount ?? 0));
+  const prefix = type === 'UDHAAR' ? '-' : '+';
+  return `${prefix}₹${formatINR(Number.isFinite(magnitude) ? magnitude : 0)}`;
+};
+
 function BolKhataScreen() {
   const insets = useSafeAreaInsets();
   const [fontsLoaded] = useFonts({
@@ -1168,8 +1180,8 @@ function BolKhataScreen() {
                       ]}
                     >
                       <Text style={styles.detailKey}>Initial Udhaar</Text>
-                      <Text style={[styles.detailVal, styles.amountHighlight]}>
-                        ₹{formatINR(pendingVoice.parsed.initialUdhaarAmount)}
+                      <Text style={[styles.detailVal, { color: getTxColor('UDHAAR') }]}>
+                        {formatSignedTxAmount('UDHAAR', pendingVoice.parsed.initialUdhaarAmount)}
                       </Text>
                     </View>
                   ) : null}
@@ -1246,8 +1258,8 @@ function BolKhataScreen() {
                   </View>
                   <View style={styles.detailRow}>
                     <Text style={styles.detailKey}>Repayment Amount</Text>
-                    <Text style={[styles.detailVal, styles.amountHighlight]}>
-                      ₹{formatINR(pendingVoice.parsed.amount)}
+                    <Text style={[styles.detailVal, { color: getTxColor('JAMA') }]}>
+                      {formatSignedTxAmount('JAMA', pendingVoice.parsed.amount)}
                     </Text>
                   </View>
                   <View style={[styles.detailRow, { borderBottomWidth: 0 }]}>
@@ -1314,8 +1326,8 @@ function BolKhataScreen() {
                       ]}
                     >
                       {pendingVoice.parsed.transactionType === 'UDHAAR'
-                        ? '+ UDHAAR'
-                        : '- JAMA'}
+                        ? '- UDHAAR'
+                        : '+ JAMA'}
                     </Text>
                   </View>
                 </View>
@@ -1330,8 +1342,16 @@ function BolKhataScreen() {
                   </View>
                   <View style={styles.detailRow}>
                     <Text style={styles.detailKey}>Amount</Text>
-                    <Text style={[styles.detailVal, styles.amountHighlight]}>
-                      ₹{formatINR(pendingVoice.parsed.amount)}
+                    <Text
+                      style={[
+                        styles.detailVal,
+                        { color: getTxColor(pendingVoice.parsed.transactionType!) },
+                      ]}
+                    >
+                      {formatSignedTxAmount(
+                        pendingVoice.parsed.transactionType!,
+                        pendingVoice.parsed.amount
+                      )}
                     </Text>
                   </View>
                   <View style={[styles.detailRow, { borderBottomWidth: 0 }]}>
@@ -1828,10 +1848,10 @@ function BolKhataScreen() {
                       <Text
                         style={[
                           styles.balanceAmt,
-                          { color: tx.type === 'UDHAAR' ? '#DC2626' : '#16A34A' },
+                          { color: getTxColor(tx.type) },
                         ]}
                       >
-                        {tx.type === 'UDHAAR' ? '+' : '-'}₹{formatINR(tx.amount)}
+                        {formatSignedTxAmount(tx.type, tx.signedAmount ?? tx.amount)}
                       </Text>
                     </View>
                   </TouchableOpacity>
@@ -1867,10 +1887,10 @@ function BolKhataScreen() {
                     <Text
                       style={[
                         styles.balanceAmt,
-                        { color: tx.type === 'UDHAAR' ? '#DC2626' : '#16A34A' },
+                        { color: getTxColor(tx.type) },
                       ]}
                     >
-                      {tx.type === 'UDHAAR' ? '+' : '-'}₹{formatINR(tx.amount)}
+                      {formatSignedTxAmount(tx.type, tx.signedAmount ?? tx.amount)}
                     </Text>
                   </View>
                 </TouchableOpacity>
@@ -2121,10 +2141,10 @@ function BolKhataScreen() {
                       <Text
                         style={[
                           styles.balanceAmt,
-                          { color: tx.type === 'UDHAAR' ? '#DC2626' : '#16A34A' },
+                          { color: getTxColor(tx.type) },
                         ]}
                       >
-                        {tx.type === 'UDHAAR' ? '+' : '-'}₹{formatINR(tx.amount)}
+                        {formatSignedTxAmount(tx.type, tx.signedAmount ?? tx.amount)}
                       </Text>
                     </View>
                   ))
