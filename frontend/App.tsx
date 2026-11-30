@@ -861,32 +861,10 @@ function BolKhataScreen() {
           },
         ]}
       >
-        <View>
-          <View style={styles.brandRow}>
-            <Text style={styles.headerTitle}>Bol-Khata</Text>
-            <View style={styles.wisprPill}>
-              <Ionicons name="mic" size={11} color="#38BDF8" />
-              <Text style={styles.wisprPillText}>Wispr Flow</Text>
-            </View>
-          </View>
-          <Text style={styles.headerSub}>Smart Voice Ledger • Gemini + PostgreSQL</Text>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.headerTitle}>Bol-Khata</Text>
+          <Text style={styles.headerSub}>Smart Voice Ledger</Text>
         </View>
-
-        <TouchableOpacity style={styles.liveStatus} onPress={() => syncAllData()}>
-          {isSyncing ? (
-            <ActivityIndicator size="small" color="#38BDF8" />
-          ) : (
-            <View
-              style={[
-                styles.greenDot,
-                { backgroundColor: backendOnline ? '#22C55E' : '#EF4444' },
-              ]}
-            />
-          )}
-          <Text style={styles.liveText}>
-            {isSyncing ? 'Syncing' : backendOnline ? 'API Live' : 'Offline'}
-          </Text>
-        </TouchableOpacity>
       </View>
 
       {/* Hero Balance Card */}
@@ -899,7 +877,7 @@ function BolKhataScreen() {
           <Text style={styles.heroFootnote}>
             {backendOnline
               ? `${pendingCustomersCount} pending • ${dashboardSummary?.totalCustomers ?? customers.length} total customers`
-              : 'Backend offline — tap API status to retry'}
+              : 'Backend offline — tap Retry below'}
           </Text>
         </View>
         <View style={styles.heroIconBox}>
@@ -925,10 +903,6 @@ function BolKhataScreen() {
       >
         {activeTab === 'voice' && (
           <View>
-            <View style={styles.sectionHeaderRow}>
-              <Text style={styles.sectionTitle}>Bol Kar Entry Karein</Text>
-              <Text style={styles.graceBadge}>Gemini AI Parser</Text>
-            </View>
             <Text style={[styles.sectionTitle, { marginTop: 4 }]}>
               Bol Kar Entry Karein
             </Text>
@@ -991,58 +965,6 @@ function BolKhataScreen() {
                 </TouchableOpacity>
               </View>
             </View>
-
-            {/* Instant Test Prompts */}
-            <Text style={styles.chipLabel}>INSTANT TEST PROMPTS</Text>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              style={styles.chipScroll}
-            >
-              <TouchableOpacity
-                style={styles.chip}
-                onPress={() => {
-                  const sample = 'Amit ke 500 rupaye udhaar mein likh lo';
-                  setVoiceText(sample);
-                  handleAnalyzeVoice(sample);
-                }}
-              >
-                <Text style={styles.chipText}>+ ₹500 Amit Udhaar</Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={styles.chip}
-                onPress={() => {
-                  const sample = 'Amit ne 200 rupaye jama kiye';
-                  setVoiceText(sample);
-                  handleAnalyzeVoice(sample);
-                }}
-              >
-                <Text style={styles.chipText}>✓ ₹200 Amit Jama</Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={styles.chip}
-                onPress={() => {
-                  const sample = 'Amit ka kitna udhaar baaki hai?';
-                  setVoiceText(sample);
-                  handleAnalyzeVoice(sample);
-                }}
-              >
-                <Text style={styles.chipText}>? Amit Balance</Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={styles.chip}
-                onPress={() => {
-                  const sample = 'Aaj ka hisaab batao';
-                  setVoiceText(sample);
-                  handleAnalyzeVoice(sample);
-                }}
-              >
-                <Text style={styles.chipText}>Aaj Ka Summary</Text>
-              </TouchableOpacity>
-            </ScrollView>
 
             {voiceError ? (
               <View style={styles.voiceErrorCard}>
@@ -1818,7 +1740,7 @@ function BolKhataScreen() {
                   onPress={() => openCustomerLedger(tx.customerId)}
                 >
                   <View style={styles.customerHeader}>
-                    <View style={{ flex: 1 }}>
+                    <View style={{ flex: 1, marginRight: 12 }}>
                       <Text style={styles.customerName}>
                         {tx.customerName}
                       </Text>
@@ -1832,7 +1754,7 @@ function BolKhataScreen() {
                     <Text
                       style={[
                         styles.balanceAmt,
-                        { color: getTxColor(tx.type) },
+                        { color: getTxColor(tx.type), flexShrink: 0, textAlign: 'right' },
                       ]}
                     >
                       {formatSignedTxAmount(tx.type, tx.signedAmount ?? tx.amount)}
@@ -2076,7 +1998,7 @@ function BolKhataScreen() {
                 ) : (
                   customerLedger.transactions.map((tx) => (
                     <View key={tx.id} style={styles.ledgerRow}>
-                      <View style={{ flex: 1 }}>
+                      <View style={{ flex: 1, marginRight: 12 }}>
                         <Text style={styles.customerName}>{tx.type}</Text>
                         <Text style={styles.customerItem}>
                           {tx.description || tx.originalText || 'Entry'}
@@ -2088,7 +2010,7 @@ function BolKhataScreen() {
                       <Text
                         style={[
                           styles.balanceAmt,
-                          { color: getTxColor(tx.type) },
+                          { color: getTxColor(tx.type), flexShrink: 0, textAlign: 'right' },
                         ]}
                       >
                         {formatSignedTxAmount(tx.type, tx.signedAmount ?? tx.amount)}
@@ -2168,35 +2090,13 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
   },
-  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   headerTitle: {
     color: '#FFFFFF',
     fontSize: 22,
     fontFamily: 'JakartaExtraBold',
     letterSpacing: -0.4,
   },
-  wisprPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#1E293B',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 20,
-    gap: 4,
-  },
-  wisprPillText: { color: '#38BDF8', fontSize: 10, fontFamily: 'JakartaBold' },
   headerSub: { color: '#94A3B8', fontSize: 12, fontFamily: 'JakartaMedium', marginTop: 2 },
-  liveStatus: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#111827',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 20,
-    gap: 6,
-  },
-  greenDot: { width: 7, height: 7, borderRadius: 4 },
-  liveText: { color: '#E2E8F0', fontSize: 11, fontFamily: 'JakartaSemiBold' },
   heroCard: {
     backgroundColor: '#111827',
     marginHorizontal: 16,
@@ -2251,22 +2151,7 @@ const styles = StyleSheet.create({
   errorBannerText: { flex: 1, color: '#991B1B', fontSize: 12, fontFamily: 'JakartaMedium' },
   retryLink: { color: '#2563EB', fontSize: 12, fontFamily: 'JakartaBold' },
   body: { flex: 1, paddingHorizontal: 16 },
-  sectionHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginTop: 4,
-  },
   sectionTitle: { fontSize: 17, fontFamily: 'JakartaBold', color: '#0F172A' },
-  graceBadge: {
-    fontSize: 11,
-    fontFamily: 'JakartaSemiBold',
-    color: '#2563EB',
-    backgroundColor: '#DBEAFE',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 8,
-  },
   helperText: {
     fontSize: 13,
     fontFamily: 'JakartaRegular',
@@ -2280,6 +2165,7 @@ const styles = StyleSheet.create({
     padding: 16,
     borderWidth: 1.5,
     borderColor: '#2563EB',
+    marginBottom: 14,
   },
   textInput: {
     minHeight: 88,
@@ -2311,25 +2197,6 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   primaryBtnText: { color: '#FFFFFF', fontFamily: 'JakartaBold', fontSize: 14 },
-  chipLabel: {
-    fontSize: 11,
-    fontFamily: 'JakartaBold',
-    color: '#94A3B8',
-    letterSpacing: 0.6,
-    marginTop: 16,
-    marginBottom: 8,
-  },
-  chipScroll: { flexDirection: 'row', marginBottom: 16 },
-  chip: {
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 20,
-    marginRight: 8,
-  },
-  chipText: { fontSize: 12, fontFamily: 'JakartaSemiBold', color: '#334155' },
   voiceErrorCard: {
     flexDirection: 'row',
     alignItems: 'center',

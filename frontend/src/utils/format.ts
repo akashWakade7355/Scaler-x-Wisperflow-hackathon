@@ -32,8 +32,9 @@ export function formatDateTime(isoString?: string | null): string {
 /**
  * Return the standard UI colour for a transaction type: red for UDHAAR, green for JAMA.
  */
-export function getTxColor(type: 'UDHAAR' | 'JAMA'): string {
-  return type === 'UDHAAR' ? '#DC2626' : '#16A34A';
+export function getTxColor(type: 'UDHAAR' | 'JAMA' | string): string {
+  const normalizedType = String(type || '').trim().toUpperCase();
+  return normalizedType === 'UDHAAR' ? '#DC2626' : '#16A34A';
 }
 
 /**
@@ -41,11 +42,14 @@ export function getTxColor(type: 'UDHAAR' | 'JAMA'): string {
  * '-' before UDHAAR (money out) and '+' before JAMA (money in).
  */
 export function formatSignedTxAmount(
-  type: 'UDHAAR' | 'JAMA',
+  type: 'UDHAAR' | 'JAMA' | string,
   amount: string | number | null | undefined
 ): string {
-  const magnitude = Math.abs(Number(amount ?? 0));
-  const prefix = type === 'UDHAAR' ? '-' : '+';
+  const normalizedType = String(type || '').trim().toUpperCase();
+  const cleaned =
+    typeof amount === 'string' ? amount.replace(/[₹,\s]/g, '') : amount;
+  const magnitude = Math.abs(Number(cleaned ?? 0));
+  const prefix = normalizedType === 'UDHAAR' ? '-' : '+';
   return `${prefix}₹${formatINR(Number.isFinite(magnitude) ? magnitude : 0)}`;
 }
 
