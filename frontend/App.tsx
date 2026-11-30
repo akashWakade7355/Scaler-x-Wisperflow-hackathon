@@ -6,7 +6,6 @@ import {
   TextInput,
   TouchableOpacity,
   ScrollView,
-  Linking,
   Alert,
   Platform,
   Modal,
@@ -811,21 +810,6 @@ function BolKhataScreen() {
     }
   };
 
-  const sendWhatsAppReminder = (customer: CustomerWithBalance) => {
-    const outstanding = Number(customer.balance?.outstandingBalance || 0);
-    const msg = `Namaste ${customer.name}, aapka ₹${formatINR(
-      outstanding
-    )} udhaar baki hai. Kripya UPI se payment kar dein: upi://pay?pa=kiranastore@upi&pn=BolKhata&am=${outstanding.toFixed(
-      2
-    )}`;
-    const phoneDigits = (customer.phone || '').replace(/\D/g, '');
-    const waTarget = phoneDigits.length === 10 ? `91${phoneDigits}` : phoneDigits;
-    const url = waTarget
-      ? `https://wa.me/${waTarget}?text=${encodeURIComponent(msg)}`
-      : `https://wa.me/?text=${encodeURIComponent(msg)}`;
-    Linking.openURL(url).catch(() => Alert.alert('Error', 'WhatsApp open nahi ho paya'));
-  };
-
   const getInitials = (name: string) =>
     name
       .split(' ')
@@ -1426,11 +1410,11 @@ function BolKhataScreen() {
                 </View>
 
                 <TouchableOpacity
-                  style={[styles.waButton, { backgroundColor: '#EFF6FF', borderColor: '#BFDBFE' }]}
+                  style={styles.secondaryCardBtn}
                   onPress={() => openCustomerLedger(voiceBalanceResult.customerId)}
                 >
                   <Ionicons name="receipt-outline" size={16} color="#2563EB" />
-                  <Text style={[styles.waButtonText, { color: '#2563EB' }]}>
+                  <Text style={styles.secondaryCardBtnText}>
                     Open Full Ledger
                   </Text>
                 </TouchableOpacity>
@@ -1731,19 +1715,6 @@ function BolKhataScreen() {
                         </Text>
                       </View>
                     </View>
-
-                    {outstanding > 0 && (
-                      <TouchableOpacity
-                        style={styles.waButton}
-                        onPress={(e) => {
-                          e.stopPropagation();
-                          sendWhatsAppReminder(c);
-                        }}
-                      >
-                        <Ionicons name="logo-whatsapp" size={16} color="#16A34A" />
-                        <Text style={styles.waButtonText}>WhatsApp + UPI Reminder Bhejein</Text>
-                      </TouchableOpacity>
-                    )}
                   </TouchableOpacity>
                 );
               })
@@ -2550,11 +2521,11 @@ const styles = StyleSheet.create({
     color: '#64748B',
     marginTop: 1,
   },
-  waButton: {
+  secondaryCardBtn: {
     marginTop: 12,
-    backgroundColor: '#F0FDF4',
+    backgroundColor: '#EFF6FF',
     borderWidth: 1,
-    borderColor: '#BBF7D0',
+    borderColor: '#BFDBFE',
     paddingVertical: 10,
     borderRadius: 10,
     flexDirection: 'row',
@@ -2562,7 +2533,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
   },
-  waButtonText: { color: '#15803D', fontFamily: 'JakartaBold', fontSize: 13 },
+  secondaryCardBtnText: { color: '#2563EB', fontFamily: 'JakartaBold', fontSize: 13 },
   statsGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
