@@ -329,7 +329,7 @@ function BolKhataScreen() {
       setNewCustPhone('');
       setNewCustOpeningUdhaar('');
       setIsAddModalVisible(false);
-      Alert.alert('Customer Added', `${createdRes.data.name} (#${createdRes.data.id}) save ho gaya.`);
+      Alert.alert('Customer Added', `${createdRes.data.name} save ho gaya.`);
     } catch (err: any) {
       Alert.alert('Error', err?.message || 'Customer save nahi ho paya.');
     } finally {
@@ -589,7 +589,7 @@ function BolKhataScreen() {
 
       Alert.alert(
         'Saved',
-        `${selectedCustomer.name} (#${selectedCustomer.id}) ke ₹${formatINR(
+        `${selectedCustomer.name} ke ₹${formatINR(
           txRes.data.amount
         )} ${txRes.data.type} save ho gaye.`
       );
@@ -680,7 +680,7 @@ function BolKhataScreen() {
           }
 
           const txMsg = txErr?.message || 'Initial udhaar save nahi ho paya.';
-          const partialMsg = `${targetCustomer.name} (#${targetCustomer.id}) create ho gaya hai, lekin ₹${formatINR(
+          const partialMsg = `${targetCustomer.name} create ho gaya hai, lekin ₹${formatINR(
             initialUdhaarAmount
           )} initial udhaar record nahi ho paya (${txMsg}). Retry dabayein — naya customer nahi banega.`;
 
@@ -725,7 +725,7 @@ function BolKhataScreen() {
 
       Alert.alert(
         'Customer Created',
-        `${targetCustomer.name} (#${targetCustomer.id}) add ho gaya.`
+        `${targetCustomer.name} add ho gaya.`
       );
     } catch (err: any) {
       const msg = err?.message || 'Customer save nahi ho paya.';
@@ -775,7 +775,7 @@ function BolKhataScreen() {
 
       Alert.alert(
         'Hisaab Cleared',
-        `${selectedCustomer.name} (#${selectedCustomer.id}) ke ₹${formatINR(
+        `${selectedCustomer.name} ke ₹${formatINR(
           txRes.data.amount
         )} JAMA save ho gaye. Balance ab ₹0.00 hai.`
       );
@@ -1099,7 +1099,7 @@ function BolKhataScreen() {
                       >
                         <View>
                           <Text style={styles.candidateName}>
-                            #{cand.id} • {cand.name}
+                            {cand.name}
                           </Text>
                           <Text style={styles.candidatePhone}>
                             {cand.phone || 'No phone saved'}
@@ -1156,7 +1156,7 @@ function BolKhataScreen() {
                     <Text style={styles.detailKey}>Customer</Text>
                     <Text style={styles.detailVal}>
                       {pendingVoice.createdCustomerForRetry
-                        ? `#${pendingVoice.createdCustomerForRetry.id} • ${pendingVoice.createdCustomerForRetry.name}`
+                        ? pendingVoice.createdCustomerForRetry.name
                         : pendingVoice.parsed.customerName}
                     </Text>
                   </View>
@@ -1245,7 +1245,6 @@ function BolKhataScreen() {
                   <View style={styles.detailRow}>
                     <Text style={styles.detailKey}>Customer</Text>
                     <Text style={styles.detailVal}>
-                      #{pendingVoice.selectedCustomer?.id} •{' '}
                       {pendingVoice.selectedCustomer?.name}
                     </Text>
                   </View>
@@ -1335,7 +1334,6 @@ function BolKhataScreen() {
                   <View style={styles.detailRow}>
                     <Text style={styles.detailKey}>Customer</Text>
                     <Text style={styles.detailVal}>
-                      #{pendingVoice.selectedCustomer?.id} •{' '}
                       {pendingVoice.selectedCustomer?.name}
                     </Text>
                   </View>
@@ -1396,7 +1394,7 @@ function BolKhataScreen() {
               <View style={styles.confirmCard}>
                 <View style={styles.confirmTop}>
                   <Text style={styles.confirmHeading}>
-                    #{voiceBalanceResult.customerId} • {voiceBalanceResult.name}
+                    {voiceBalanceResult.name}
                   </Text>
                   <View style={[styles.pillBadge, { backgroundColor: '#EFF6FF' }]}>
                     <Text style={[styles.pillText, { color: '#2563EB' }]}>LIVE BALANCE</Text>
@@ -1526,7 +1524,7 @@ function BolKhataScreen() {
                             style={[styles.reportCellName, { width: 150 }]}
                             numberOfLines={1}
                           >
-                            #{row.customerId} {row.customerName}
+                            {row.customerName}
                           </Text>
                           <Text
                             style={[
@@ -1606,7 +1604,7 @@ function BolKhataScreen() {
                             style={[styles.reportCellName, { width: 135 }]}
                             numberOfLines={1}
                           >
-                            #{row.customerId} {row.customerName}
+                            {row.customerName}
                           </Text>
                           <Text
                             style={[
@@ -1702,12 +1700,7 @@ function BolKhataScreen() {
                       </View>
 
                       <View style={{ flex: 1, marginLeft: 12 }}>
-                        <View style={styles.nameRow}>
-                          <Text style={styles.customerName}>{c.name}</Text>
-                          <View style={styles.tagChip}>
-                            <Text style={styles.tagChipText}>ID #{c.id}</Text>
-                          </View>
-                        </View>
+                        <Text style={styles.customerName}>{c.name}</Text>
                         <Text style={styles.customerItem} numberOfLines={1}>
                           {c.phone || 'Phone not added'}
                         </Text>
@@ -1839,7 +1832,7 @@ function BolKhataScreen() {
                   <View style={styles.customerHeader}>
                     <View style={{ flex: 1 }}>
                       <Text style={styles.customerName}>
-                        {tx.customerName} (#{tx.customerId})
+                        {tx.customerName}
                       </Text>
                       <Text style={styles.customerItem}>
                         {tx.description || tx.originalText || `${tx.type} entry`}
@@ -1960,7 +1953,7 @@ function BolKhataScreen() {
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>
                 {customerLedger
-                  ? `${customerLedger.customer.name} (#${customerLedger.customer.id})`
+                  ? customerLedger.customer.name
                   : 'Customer Ledger'}
               </Text>
               <TouchableOpacity onPress={() => setSelectedLedgerCustomerId(null)}>
@@ -2488,15 +2481,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   avatarText: { color: '#2563EB', fontFamily: 'JakartaBold', fontSize: 15 },
-  nameRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   customerName: { fontSize: 15, fontFamily: 'JakartaBold', color: '#0F172A' },
-  tagChip: {
-    backgroundColor: '#EFF6FF',
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 6,
-  },
-  tagChipText: { fontSize: 10, fontFamily: 'JakartaBold', color: '#2563EB' },
   customerItem: {
     fontSize: 13,
     fontFamily: 'JakartaRegular',
