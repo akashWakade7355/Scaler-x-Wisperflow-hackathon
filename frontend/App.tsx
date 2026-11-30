@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   StyleSheet,
   Text,
@@ -52,6 +52,11 @@ import {
   formatDateTime,
   generateIdempotencyKey,
 } from './src/utils/format';
+import {
+  DashboardFilter,
+  getEmptyTransactionsMessage,
+  getVisibleDashboardTransactions,
+} from './src/utils/transactionSearch';
 
 interface CustomerWithBalance extends CustomerRecord {
   balance: CustomerBalance | null;
@@ -65,8 +70,6 @@ interface PendingVoiceState {
   createdCustomerForRetry?: CustomerRecord | null;
   partialFailureMessage?: string | null;
 }
-
-type DashboardFilter = 'RECENT' | 'ALL' | 'UDHAAR' | 'JAMA';
 
 const getTxColor = (type: TransactionType) =>
   type === 'UDHAAR' ? '#DC2626' : '#16A34A';
@@ -140,7 +143,19 @@ function BolKhataScreen() {
   const [recentTransactions, setRecentTransactions] = useState<RecentTransaction[]>([]);
   const [filteredTransactions, setFilteredTransactions] = useState<TransactionRecord[]>([]);
   const [dashboardFilter, setDashboardFilter] = useState<DashboardFilter>('RECENT');
+  const [txSearchQuery, setTxSearchQuery] = useState('');
   const [isLoadingDashboardList, setIsLoadingDashboardList] = useState(false);
+
+  const visibleDashboardTransactions = useMemo(
+    () =>
+      getVisibleDashboardTransactions({
+        filter: dashboardFilter,
+        recentTransactions,
+        filteredTransactions,
+        query: txSearchQuery,
+      }),
+    [dashboardFilter, recentTransactions, filteredTransactions, txSearchQuery]
+  );
 
   const loadCustomersWithBalances = useCallback(async (query?: string) => {
     const custRes = await customerApi.list(query);
@@ -1761,6 +1776,24 @@ function BolKhataScreen() {
               </TouchableOpacity>
             </View>
 
+            <View style={styles.searchBox}>
+              <Ionicons name="search" size={18} color="#94A3B8" />
+              <TextInput
+                style={styles.searchInput}
+                placeholder="Search customer, amount, description..."
+                placeholderTextColor="#94A3B8"
+                value={txSearchQuery}
+                onChangeText={setTxSearchQuery}
+                returnKeyType="search"
+                autoCorrect={false}
+              />
+              {txSearchQuery ? (
+                <TouchableOpacity onPress={() => setTxSearchQuery('')}>
+                  <Ionicons name="close-circle" size={18} color="#94A3B8" />
+                </TouchableOpacity>
+              ) : null}
+            </View>
+
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
@@ -1796,48 +1829,8 @@ function BolKhataScreen() {
                 <ActivityIndicator size="small" color="#2563EB" />
                 <Text style={styles.emptyText}>Transactions load ho rahe hain...</Text>
               </View>
-            ) : dashboardFilter === 'RECENT' ? (
-              recentTransactions.length > 0 ? (
-                recentTransactions.map((tx) => (
-                  <TouchableOpacity
-                    key={String(tx.id)}
-                    style={styles.customerCard}
-                    onPress={() => openCustomerLedger(tx.customerId)}
-                  >
-                    <View style={styles.customerHeader}>
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.customerName}>
-                          {tx.customerName} (#{tx.customerId})
-                        </Text>
-                        <Text style={styles.customerItem}>
-                          {tx.description || `${tx.type} entry`}
-                        </Text>
-                        <Text style={styles.customerTime}>
-                          {formatDateTime(tx.createdAt)}
-                        </Text>
-                      </View>
-                      <Text
-                        style={[
-                          styles.balanceAmt,
-                          { color: getTxColor(tx.type) },
-                        ]}
-                      >
-                        {formatSignedTxAmount(tx.type, tx.signedAmount ?? tx.amount)}
-                      </Text>
-                    </View>
-                  </TouchableOpacity>
-                ))
-              ) : (
-                <View style={styles.emptyCard}>
-                  <Text style={styles.emptyText}>
-                    {backendOnline
-                      ? 'Abhi koi recent transaction nahi hai.'
-                      : 'Backend offline hai.'}
-                  </Text>
-                </View>
-              )
-            ) : filteredTransactions.length > 0 ? (
-              filteredTransactions.map((tx) => (
+            ) : visibleDashboardTransactions.length > 0 ? (
+              visibleDashboardTransactions.map((tx) => (
                 <TouchableOpacity
                   key={String(tx.id)}
                   style={styles.customerCard}
@@ -1846,7 +1839,7 @@ function BolKhataScreen() {
                   <View style={styles.customerHeader}>
                     <View style={{ flex: 1 }}>
                       <Text style={styles.customerName}>
-                        {tx.customer?.name || 'Customer'} (#{tx.customerId})
+                        {tx.customerName} (#{tx.customerId})
                       </Text>
                       <Text style={styles.customerItem}>
                         {tx.description || tx.originalText || `${tx.type} entry`}
@@ -1868,7 +1861,9 @@ function BolKhataScreen() {
               ))
             ) : (
               <View style={styles.emptyCard}>
-                <Text style={styles.emptyText}>Koi matching transaction nahi mila.</Text>
+                <Text style={styles.emptyText}>
+                  {getEmptyTransactionsMessage(dashboardFilter, backendOnline)}
+                </Text>
               </View>
             )}
           </View>
